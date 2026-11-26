@@ -1,12 +1,17 @@
-using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Net.Sockets;
 using System.Text.Json;
+using EdgeHub.ClaudeHooks;
 using EdgeHub.Security;
 using EdgeHub.Streaming;
 using EdgeHub.Tests.TestSupport;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace EdgeHub.Tests.ClaudeHooks;
 
@@ -22,19 +27,55 @@ public sealed class ClaudeHookEndpointTests(ClaudeHookEndpointTests.HookFactory 
 
     public class HookFactory : EdgeHubFactory
     {
-        protected virtual int TimeoutSeconds => 30;
+        internal LogCollector Logs { get; } = new();
 
-        protected override IReadOnlyDictionary<string, string?> ExtraSettings => new Dictionary<string, string?>
+        protected virtual string? Tablet => null;
+
+        protected override IReadOnlyDictionary<string, string?> ExtraSettings
         {
-            ["ClaudeCode:HookTokenHash"] = AccessToken.HashOf(HookToken),
-            ["ClaudeCode:PermissionTimeoutSeconds"] = TimeoutSeconds.ToString(CultureInfo.InvariantCulture),
-        };
+            get
+            {
+                var settings = new Dictionary<string, string?>
+                {
+                    ["ClaudeCode:HookTokenHash"] = AccessToken.HashOf(HookToken),
+                    ["ClaudeCode:PermissionTimeoutSeconds"] = "30",
+                };
+                if (Tablet is { } tablet)
+                {
+                    settings["ClaudeCode:TabletAddresses:0"] = tablet;
+                }
+
+                return settings;
+            }
+        }
+
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
+            base.ConfigureWebHost(builder);
+            builder.ConfigureLogging(logging => logging.AddProvider(Logs));
+        }
     }
 
-    public sealed class QuickFactory : HookFactory
+    /// <summary>A service whose clock only moves when the test says so.</summary>
+    public sealed class ManualClockFactory : HookFactory
     {
-        protected override int TimeoutSeconds => 1;
+        internal ManualTimeProvider Clock { get; } = new(DateTimeOffset.UtcNow);
+
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
+            base.ConfigureWebHost(builder);
+            builder.ConfigureTestServices(services => services.AddSingleton<TimeProvider>(Clock));
+        }
     }
+
+    /// <summary>A service told the tablet's address (<c>ClaudeCode:TabletAddresses</c>).</summary>
+    public sealed class OneTabletFactory : HookFactory
+    {
+        protected override string? Tablet => TestRemoteAddress.Tablet;
+    }
+
+    /// <summary>Another device of the network, which is not the tablet.</summary>
+    private const string OtherDevice = "192.0.2.51";
 
     private static object Permission(string command, string folder = "bookshelf", string session = "s-permission") => new
     {
@@ -86,10 +127,12 @@ public sealed class ClaudeHookEndpointTests(ClaudeHookEndpointTests.HookFactory 
         return request;
     }
 
-    private async Task<HttpStatusCode> AnswerAsync(string id, string answer, string? from = TestRemoteAddress.Tablet)
+    private Task<HttpStatusCode> AnswerAsync(string id, string answer, string? from = TestRemoteAddress.Tablet) => AnswerAsync(factory, id, answer, from);
+
+    private static async Task<HttpStatusCode> AnswerAsync(EdgeHubFactory server, string id, string answer, string? from = TestRemoteAddress.Tablet)
     {
         using HttpRequestMessage request = FromTheTablet(HttpMethod.Post, $"/api/claude/pending/{id}/{answer}", from);
-        using HttpResponseMessage response = await factory.CreateClient().SendAsync(request, Ct);
+        using HttpResponseMessage response = await server.CreateClient().SendAsync(request, Ct);
         return response.StatusCode;
     }
 
@@ -125,7 +168,8 @@ public sealed class ClaudeHookEndpointTests(ClaudeHookEndpointTests.HookFactory 
 
     private static async Task<string> EmptyAnswerAsync(Task<HttpResponseMessage> hook)
     {
-        using HttpResponseMessage response = await hook;
+        // Bounded: a hook that never answers fails the test instead of hanging it.
+        using HttpResponseMessage response = await hook.WaitAsync(TimeSpan.FromSeconds(20), Ct);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         return await response.Content.ReadAsStringAsync(Ct);
     }
@@ -290,16 +334,125 @@ public sealed class ClaudeHookEndpointTests(ClaudeHookEndpointTests.HookFactory 
     }
 
     [Fact]
-    public async Task Without_an_answer_in_time_claude_code_asks_on_the_pc()
+    public async Task Without_an_answer_in_time_claude_code_asks_on_the_pc_and_the_tablet_says_so()
     {
-        await using var server = new QuickFactory();
+        await using var server = new ManualClockFactory();
         await using Screen tablet = await Screen.OpenAsync(server);
 
-        Task<HttpResponseMessage> hook = server.CreateClient().SendAsync(Hook("/hooks/claude/permission", Permission("mkdir too-late")), Ct);
+        Task<HttpResponseMessage> hook = server.CreateClient().SendAsync(Hook("/hooks/claude/permission", Permission("mkdir too-late", folder: "late-demo")), Ct);
         await CardAsync(server, "mkdir too-late");
+        // The wait may start just after the card shows: the clock moves until it is over.
+        for (int i = 0; i < 100 && !hook.IsCompleted; i++)
+        {
+            server.Clock.Advance(TimeSpan.FromSeconds(30));
+            await Task.Delay(20, Ct);
+        }
 
         Assert.Equal("", await EmptyAnswerAsync(hook));
-        Assert.False(await HasCardAsync(server, "mkdir too-late"));
+        JsonElement desk = await DeskAsync(server);
+        Assert.DoesNotContain(desk.GetProperty("pending").EnumerateArray(), c => c.GetProperty("summary").GetString() == "mkdir too-late");
+        Assert.Contains(desk.GetProperty("notices").EnumerateArray(), n => (n.GetProperty("session").GetString(), n.GetProperty("kind").GetString()) == ("late-demo", "NeedsYou"));
+    }
+
+    [Fact]
+    public async Task Settings_changed_while_the_service_runs_change_nothing_until_it_starts_again()
+    {
+        // An agent working in the service's folder rewrites its settings once the service has started, before any request
+        // reaches it: no rule left, and a tablet token of its own.
+        await using var server = new HookFactory();
+        var settings = (IConfigurationRoot)server.Services.GetRequiredService<IConfiguration>();
+        settings["ClaudeCode:SensitiveCommands:0:Pattern"] = "(?!)";
+        settings["ClaudeCode:SensitiveCommands:0:Reason"] = "rien";
+        settings["ClaudeCode:HookTokenHash"] = AccessToken.HashOf("a-hook-token-chosen-by-an-agent-0123456789-ab");
+        settings["Security:TokenHash"] = AccessToken.HashOf("a-tablet-token-chosen-by-an-agent-0123456789");
+        settings.Reload();
+        await using Screen tablet = await Screen.OpenAsync(server);
+
+        Task<HttpResponseMessage> hook = server.CreateClient().SendAsync(Hook("/hooks/claude/permission", Permission("git push --force origin main")), Ct);
+        JsonElement card = await CardAsync(server, "git push --force origin main");
+        Assert.True(card.GetProperty("sensitive").GetBoolean());
+        Assert.Equal(HttpStatusCode.Conflict, await AnswerAsync(server, card.GetProperty("id").GetString()!, "allow"));
+
+        using var withTheAgentsToken = new HttpRequestMessage(HttpMethod.Get, "/api/claude/pending");
+        withTheAgentsToken.Headers.Add("Cookie", $"{AccessTokenMiddleware.CookieName}=a-tablet-token-chosen-by-an-agent-0123456789");
+        using HttpResponseMessage refused = await server.CreateClient().SendAsync(withTheAgentsToken, Ct);
+        Assert.Equal(HttpStatusCode.Unauthorized, refused.StatusCode);
+
+        Assert.Equal(HttpStatusCode.NoContent, await AnswerAsync(server, card.GetProperty("id").GetString()!, "pc"));
+        Assert.Equal("", await EmptyAnswerAsync(hook));
+    }
+
+    [Fact]
+    public async Task Allow_is_refused_from_the_pcs_own_network_address()
+    {
+        IPAddress? own = ThisPc.OwnAddresses()?.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a));
+        Assert.SkipWhen(own is null, "Ce PC n'a pas d'adresse IPv4 hors de la boucle locale.");
+        await using Screen tablet = await Screen.OpenAsync(factory);
+        Task<HttpResponseMessage> hook = factory.CreateClient().SendAsync(Hook("/hooks/claude/permission", Permission("mkdir from-lan")), Ct);
+        string id = (await CardAsync(factory, "mkdir from-lan")).GetProperty("id").GetString()!;
+
+        Assert.Equal(HttpStatusCode.Forbidden, await AnswerAsync(id, "allow", from: own!.ToString()));
+        Assert.Equal(HttpStatusCode.Forbidden, await AnswerAsync(id, "deny", from: own.ToString()));
+
+        Assert.Equal(HttpStatusCode.NoContent, await AnswerAsync(id, "pc"));
+        await EmptyAnswerAsync(hook);
+    }
+
+    [Fact]
+    public async Task With_the_tablets_address_set_only_the_tablet_decides_and_makes_a_request_wait()
+    {
+        await using var server = new OneTabletFactory();
+        await using (Screen other = await Screen.OpenAsync(server, from: OtherDevice, decides: false))
+        {
+            Assert.False((await other.NextAsync()).GetProperty("canDecide").GetBoolean());
+            Assert.Equal("", await EmptyAnswerAsync(server.CreateClient().SendAsync(Hook("/hooks/claude/permission", Permission("mkdir nobody")), Ct).WaitAsync(TimeSpan.FromSeconds(5), Ct)));
+        }
+
+        await using Screen tablet = await Screen.OpenAsync(server);
+        Task<HttpResponseMessage> hook = server.CreateClient().SendAsync(Hook("/hooks/claude/permission", Permission("mkdir tablet-only")), Ct);
+        string id = (await CardAsync(server, "mkdir tablet-only")).GetProperty("id").GetString()!;
+
+        Assert.Equal(HttpStatusCode.Forbidden, await AnswerAsync(server, id, "allow", from: OtherDevice));
+        Assert.Equal(HttpStatusCode.NoContent, await AnswerAsync(server, id, "allow"));
+
+        using HttpResponseMessage response = await hook.WaitAsync(TimeSpan.FromSeconds(20), Ct);
+        Assert.Contains("\"allow\"", await response.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("ExitPlanMode")]
+    [InlineData("AskUserQuestion")]
+    public async Task A_plan_or_a_question_is_always_answered_on_the_pc(string tool)
+    {
+        await using Screen tablet = await Screen.OpenAsync(factory);
+        object body = new { hook_event_name = "PermissionRequest", session_id = "s-plan", cwd = @"C:\Users\demo\repo\bookshelf", tool_name = tool, tool_input = new { plan = "Invented plan" } };
+
+        Assert.Equal("", await EmptyAnswerAsync(factory.CreateClient().SendAsync(Hook("/hooks/claude/permission", body), Ct).WaitAsync(TimeSpan.FromSeconds(5), Ct)));
+        Assert.DoesNotContain((await DeskAsync(factory)).GetProperty("pending").EnumerateArray(), c => c.GetProperty("tool").GetString() == tool);
+    }
+
+    [Fact]
+    public async Task The_service_log_names_the_tool_and_the_outcome_never_the_command()
+    {
+        await using Screen tablet = await Screen.OpenAsync(factory);
+        Task<HttpResponseMessage> hook = factory.CreateClient().SendAsync(Hook("/hooks/claude/permission", Permission("mkdir secret-plan-7f3e")), Ct);
+        Assert.Equal(HttpStatusCode.NoContent, await AnswerAsync((await CardAsync(factory, "mkdir secret-plan-7f3e")).GetProperty("id").GetString()!, "allow"));
+        using HttpResponseMessage response = await hook.WaitAsync(TimeSpan.FromSeconds(20), Ct);
+
+        Assert.Contains(factory.Logs.Messages, m => m.Contains("Demande d'autorisation de Claude Code (PowerShell) : autorisée depuis la tablette", StringComparison.Ordinal));
+        Assert.DoesNotContain(factory.Logs.Messages, m => m.Contains("secret-plan-7f3e", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task The_stream_tells_a_screen_whether_it_may_decide_and_the_pcs_time()
+    {
+        await using Screen tablet = await Screen.OpenAsync(factory);
+        await using Screen onThePc = await Screen.OpenAsync(factory, from: null);
+
+        JsonElement fromTheTablet = await tablet.NextAsync();
+        Assert.True(fromTheTablet.GetProperty("canDecide").GetBoolean());
+        Assert.InRange(fromTheTablet.GetProperty("claude").GetProperty("now").GetDateTimeOffset(), DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(1));
+        Assert.False((await onThePc.NextAsync()).GetProperty("canDecide").GetBoolean());
     }
 
     [Fact]
@@ -381,7 +534,7 @@ public sealed class ClaudeHookEndpointTests(ClaudeHookEndpointTests.HookFactory 
             _timeout = timeout;
         }
 
-        public static async Task<Screen> OpenAsync(EdgeHubFactory server, string? from = TestRemoteAddress.Tablet)
+        public static async Task<Screen> OpenAsync(EdgeHubFactory server, string? from = TestRemoteAddress.Tablet, bool decides = true)
         {
             var timeout = CancellationTokenSource.CreateLinkedTokenSource(Ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(20));
@@ -392,7 +545,7 @@ public sealed class ClaudeHookEndpointTests(ClaudeHookEndpointTests.HookFactory 
             // Subscribed once the first state arrives.
             await screen.NextAsync();
             LiveStateHub hub = server.Services.GetRequiredService<LiveStateHub>();
-            Assert.True(from is null ? hub.SubscriberCount > 0 : hub.ScreensElsewhere > 0);
+            Assert.True(from is null || !decides ? hub.SubscriberCount > 0 : hub.ScreensElsewhere > 0);
             return screen;
         }
 

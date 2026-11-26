@@ -218,22 +218,23 @@ button.on { border-color: var(--accent); color: var(--accent); }
 /* Carte Claude Code : une demande d'autorisation, par-dessus toutes les pages */
 .cc-card {
   position: fixed; top: 12px; left: 50%; transform: translateX(-50%); width: min(720px, calc(100% - 24px));
-  max-height: calc(100% - 24px); overflow-y: auto;
+  max-height: calc(100% - 24px); overflow-y: auto; overscroll-behavior: contain;
   background: #1b2230; border: 1px solid var(--focus); border-radius: 16px; padding: 14px 16px;
-  display: none; gap: 14px; align-items: flex-start; z-index: 10;
+  display: none; gap: 14px; align-items: flex-start; z-index: 12;
 }
 .cc-card.show { display: flex; }
 .cc-card.sensitive { border-color: var(--danger); background: #2a171b; }
 .cc-card .buddy { margin: 0; width: 64px; }
 .cc-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
 .cc-head { font-size: 14px; color: var(--muted); display: flex; gap: 6px; align-items: baseline; }
-.cc-head b { color: var(--ink); font-weight: 600; }
+.cc-head b { color: var(--ink); font-weight: 600; white-space: nowrap; }
 .cc-who { min-width: 0; overflow-wrap: anywhere; }
 .cc-left { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--focus); white-space: nowrap; }
 .cc-what { font-size: 16px; }
 .cc-desc { font-size: 13px; color: var(--muted); }
 /* La commande en entier : elle défile plutôt que d'être coupée. */
-.cc-cmd { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 15px; background: #0f141c; border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; overflow-wrap: anywhere; white-space: pre-wrap; max-height: 34vh; overflow-y: auto; }
+.cc-cmd { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 15px; background: #0f141c; border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; overflow-wrap: anywhere; white-space: pre-wrap; max-height: 34vh; overflow-y: auto; overscroll-behavior: contain; }
+.cc-cmd-more { font-size: 13px; color: var(--focus); margin-top: -4px; }
 .cc-reason { font-size: 14px; color: var(--danger); }
 .cc-actions { display: flex; gap: 10px; align-items: stretch; }
 .cc-actions button { flex: 1; min-height: 64px; font-size: 18px; border-radius: 12px; }
@@ -242,11 +243,12 @@ button.on { border-color: var(--accent); color: var(--accent); }
 #ccAllow { background: var(--ink); color: var(--bg); border-color: var(--ink); font-weight: 600; }
 .cc-actions button:disabled { opacity: .5; }
 .cc-foot { display: flex; gap: 10px; font-size: 12px; color: var(--muted); }
-.cc-foot:empty { display: none; }
+.cc-foot[hidden] { display: none; }
+.cc-onpc { font-size: 13px; color: var(--muted); }
 .cc-demo { color: var(--focus); margin-left: auto; }
 /* Nouvelles de Claude Code : « a besoin de toi », « a fini » */
 .cc-notice {
-  position: fixed; top: 12px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 24px); z-index: 9;
+  position: fixed; top: 12px; left: 0; right: 0; margin-inline: auto; width: fit-content; max-width: calc(100% - 24px); z-index: 9;
   background: #1b2230; border: 1px solid var(--accent); border-radius: 12px; padding: 10px 16px; font-size: 15px;
   display: none; gap: 8px; align-items: center; cursor: pointer;
 }
@@ -497,7 +499,7 @@ button.on { border-color: var(--accent); color: var(--accent); }
 <section class="meet page" id="pageMeet" aria-label="Réunions">
   <div class="tile meet-head">
     <div class="session">
-      <div class="label"><span>Claude Code</span><button type="button" id="ccSoundBtn" style="font-size:11px;padding:3px 8px"></button></div>
+      <div class="label"><span>Claude Code</span><button type="button" id="ccSoundBtn" style="font-size:12px;padding:6px 10px;min-height:36px"></button></div>
       <div class="session-name empty" id="sessionName">Aucune session Claude Code active</div>
       <div class="session-meta" id="sessionMeta"></div>
       <ul class="cc-notices" id="ccNotices" aria-label="Dernières nouvelles de Claude Code"></ul>
@@ -569,13 +571,15 @@ button.on { border-color: var(--accent); color: var(--accent); }
     <div class="cc-what" id="ccWhat"></div>
     <div class="cc-desc" id="ccDesc" hidden></div>
     <div class="cc-cmd" id="ccCmd"></div>
+    <div class="cc-cmd-more" id="ccCmdMore" hidden>↓ La commande continue : fais-la défiler pour tout lire.</div>
     <div class="cc-reason" id="ccReason" hidden></div>
+    <div class="cc-onpc" id="ccOnPc" hidden>Écran du PC : Autoriser et Refuser se font depuis la tablette.</div>
     <div class="cc-actions">
       <button type="button" id="ccDeny">Refuser</button>
       <button type="button" id="ccPc">Répondre sur le PC</button>
       <button type="button" id="ccAllow">Autoriser</button>
     </div>
-    <div class="cc-foot"><span id="ccMore" hidden></span><span class="cc-demo" id="ccDemo" hidden>Démo : rien n'est envoyé</span></div>
+    <div class="cc-foot" id="ccFoot" hidden><span id="ccMore" hidden></span><span class="cc-demo" id="ccDemo" hidden>Démo : rien n'est envoyé</span></div>
   </div>
 </div>
 <div class="cc-notice" id="ccNotice" role="status"></div>
@@ -1201,7 +1205,11 @@ button.on { border-color: var(--accent); color: var(--accent); }
     return "";
   }
   // Une session Claude Code a travaillé dans les 2 dernières minutes (heure du PC, corrigée de l'écart d'horloge).
-  const claudeReading = () => claudeLive() && Date.now() - cc.skew - Date.parse(claude.lastActivityAt) < 2 * 60 * 1000;
+  const claudeReading = () => {
+    if (!claudeLive()) return false;
+    const last = Date.parse(claude.lastActivityAt);
+    return Date.now() - cc.skew - last < 2 * 60 * 1000 && last > cc.lastDoneAt;
+  };
   function tickBuddy(now) {
     const st = buddyState(now);
     ["focus", "happy", "jump", "alert", "sleepy", "reading"].forEach(c => buddy.classList.toggle(c, st.split(" ").includes(c)));
@@ -1216,7 +1224,7 @@ button.on { border-color: var(--accent); color: var(--accent); }
   // ---------- Claude Code : demandes d'autorisation et nouvelles, reçues par les hooks du PC ----------
   // Les cartes arrivent avec chaque message de /api/stream. La plus ancienne s'affiche, les autres attendent derrière.
   // Une demande sensible n'a pas de bouton Autoriser : on la refuse, ou on la rend au PC.
-  const cc = { skew: 0, takenAt: null, answered: new Set(), heard: new Set(), notices: null, sending: false, demo: null, shownId: "", shownAt: 0 };
+  const cc = { skew: 0, answered: new Set(), heard: new Set(), notices: null, lastDoneAt: 0, sending: false, demo: null, shownId: "", shownKey: "", shownAt: 0 };
   const DEMO = {
     id: "demo", demo: true, session: "DEMO-101", folder: "bookshelf", tool: "PowerShell", kind: "Command",
     summary: "git push origin main", description: "Pousser la branche", sensitive: false, reason: null,
@@ -1224,6 +1232,7 @@ button.on { border-color: var(--accent); color: var(--accent); }
   const DEMO_RISKY = { ...DEMO, id: "demo-risky", summary: "git push --force origin main", sensitive: true, reason: "push forcé" };
   const FILE_VERBS = { Write: "écrire le fichier", Edit: "modifier le fichier", MultiEdit: "modifier le fichier", NotebookEdit: "modifier le notebook" };
   const ANSWERED = { allow: "Autorisé depuis la tablette.", deny: "Refusé depuis la tablette.", pc: "Question rendue au PC." };
+  const DEMO_ANSWERED = { allow: "autorisé", deny: "refusé", pc: "rendu au PC" };
   let ccSound = store.get("ccSound", true);
   const renderSoundBtn = () => { $("ccSoundBtn").textContent = ccSound ? "Bip des demandes : oui" : "Bip des demandes : non"; };
   $("ccSoundBtn").onclick = () => { ccSound = !ccSound; store.set("ccSound", ccSound); renderSoundBtn(); };
@@ -1235,7 +1244,10 @@ button.on { border-color: var(--accent); color: var(--accent); }
     if (Date.now() - live.lastMessageAt > 15000) return [];
     return (deskOf().pending || []).filter(c => !cc.answered.has(c.id) && Date.parse(c.expiresAt) > pcNow());
   }
-  function ccCurrent() { return cc.demo || ccPending()[0] || null; }
+  // Une vraie demande passe avant la carte de démo.
+  function ccCurrent() { return ccPending()[0] || cc.demo || null; }
+  // Autoriser et Refuser ne marchent que depuis un autre appareil que le PC : le flux dit si cet écran peut décider.
+  const ccDecides = card => !!card.demo || !!(live.latest && live.latest.canDecide);
 
   // Un doux bip à deux notes et une courte vibration ; rien pendant un focus, ni quand il est coupé.
   function softBeep() {
@@ -1255,38 +1267,51 @@ button.on { border-color: var(--accent); color: var(--accent); }
   }
 
   function setCardButtons(on) { ["ccDeny", "ccPc", "ccAllow"].forEach(id => { $(id).disabled = !on; }); }
+  function renderCmdMore() {
+    const cmd = $("ccCmd");
+    $("ccCmdMore").hidden = cmd.scrollHeight - cmd.clientHeight - cmd.scrollTop <= 2;
+  }
+  $("ccCmd").addEventListener("scroll", renderCmdMore);
   function renderCard() {
     const card = ccCurrent(), box = $("ccCard");
     box.classList.toggle("show", !!card);
-    if (!card) { cc.shownId = ""; return; }
-    if (cc.shownId !== card.id) {
-      cc.shownId = card.id; cc.shownAt = Date.now();
+    if (!card) { cc.shownId = ""; cc.shownKey = ""; return; }
+    const decides = ccDecides(card), key = `${card.id}|${decides}`;
+    if (cc.shownKey !== key) {
+      if (cc.shownId !== card.id) cc.shownAt = Date.now();
+      cc.shownId = card.id; cc.shownKey = key;
       box.classList.toggle("sensitive", !!card.sensitive);
       $("ccWho").textContent = ` · ${card.session}${card.folder ? " · " + card.folder : ""}`;
       $("ccWhat").textContent = card.kind === "Command" ? "veut lancer cette commande :"
         : card.kind === "File" ? `veut ${FILE_VERBS[card.tool] || "toucher au fichier"} :`
         : `veut utiliser ${card.tool} :`;
       $("ccDesc").textContent = card.description || ""; $("ccDesc").hidden = !card.description;
-      $("ccCmd").textContent = card.summary; $("ccCmd").scrollTop = 0;
+      $("ccCmd").textContent = card.summary; $("ccCmd").scrollTop = 0; renderCmdMore();
       $("ccReason").textContent = card.sensitive ? `Sensible (${card.reason || "à vérifier"}) : elle ne s'autorise que sur le PC.` : "";
       $("ccReason").hidden = !card.sensitive;
-      $("ccAllow").hidden = !!card.sensitive;
+      $("ccDeny").hidden = !decides;
+      $("ccAllow").hidden = !!card.sensitive || !decides;
+      $("ccOnPc").hidden = decides;
       $("ccDemo").hidden = !card.demo;
       setCardButtons(!cc.sending);
     }
-    const others = card.demo ? 0 : ccPending().length - 1;
+    const others = Math.max(0, ccPending().length - (card.demo ? 0 : 1));
     $("ccMore").textContent = others > 0 ? `+ ${others} autre${others > 1 ? "s" : ""} demande${others > 1 ? "s" : ""} en attente` : "";
     $("ccMore").hidden = others <= 0;
+    $("ccFoot").hidden = $("ccMore").hidden && $("ccDemo").hidden;
     $("ccLeft").textContent = card.demo ? "" : `${Math.max(0, Math.ceil((Date.parse(card.expiresAt) - pcNow()) / 1000))} s`;
   }
 
   async function answerCard(verdict) {
+    // La réponse vaut pour la carte affichée. Si une autre vient de la remplacer sous le doigt (délai passé, demande
+    // suivante), ou si elle vient d'apparaître, ce toucher n'est pas une réponse.
+    const shown = cc.shownId;
+    renderCard();
     const card = ccCurrent();
-    // Une carte qui vient d'apparaître sous le doigt n'est pas une réponse.
-    if (!card || cc.sending || Date.now() - cc.shownAt < 700) return;
+    if (!card || card.id !== shown || cc.sending || Date.now() - cc.shownAt < 700) return;
     if (card.demo) {
       cc.demo = null; renderCard();
-      toast(`Démo : ${ANSWERED[verdict].toLowerCase()} Rien n'a été envoyé.`);
+      toast(`Démo : ${DEMO_ANSWERED[verdict]}. Rien n'a été envoyé.`);
       if (verdict === "allow") buddyCheer();
       return;
     }
@@ -1299,7 +1324,7 @@ button.on { border-color: var(--accent); color: var(--accent); }
     cc.sending = false;
     if (status === 204) { cc.answered.add(card.id); toast(ANSWERED[verdict]); if (verdict === "allow") buddyCheer(); }
     else if (status === 404) { cc.answered.add(card.id); toast("Cette demande n'attend plus : elle a eu sa réponse ailleurs, ou son délai est passé."); }
-    else if (status === 409) toast("Commande sensible : elle ne s'autorise que sur le PC.");
+    else if (status === 409) toast("Demande sensible : elle ne s'autorise que sur le PC.");
     else if (status === 403) toast("Autoriser et Refuser se font depuis la tablette, pas depuis le PC.");
     else if (status === 401) toast("Jeton refusé : rouvre l'adresse complète avec ?k=");
     else toast("Le PC ne répond pas : réessaie, ou réponds sur le PC.");
@@ -1328,19 +1353,24 @@ button.on { border-color: var(--accent); color: var(--accent); }
 
   // À chaque message du flux : l'écart d'horloge, les nouvelles cartes (bip), les nouvelles (petite carte, mascotte).
   function onDesk() {
-    const stats = live.latest && live.latest.stats;
-    if (stats && stats.takenAt !== cc.takenAt) { cc.takenAt = stats.takenAt; const t = Date.parse(stats.takenAt); if (!Number.isNaN(t)) cc.skew = Date.now() - t; }
     const desk = deskOf(), pending = desk.pending || [], notices = desk.notices || [];
+    const pcTime = Date.parse(desk.now);
+    if (!Number.isNaN(pcTime)) cc.skew = Date.now() - pcTime;
     const ids = new Set(pending.map(c => c.id));
     [...cc.answered].forEach(id => { if (!ids.has(id)) cc.answered.delete(id); });
     if (pending.some(c => !cc.heard.has(c.id) && !cc.answered.has(c.id))) softBeep();
     cc.heard = ids;
     // Au premier message, les nouvelles de l'heure passée vont dans la liste sans s'afficher.
     if (cc.notices === null) cc.notices = new Set(notices.map(n => n.id));
+    // Seules les nouvelles de la dernière demi-minute s'affichent : après une coupure du flux, les autres restent dans
+    // la liste.
     const fresh = notices.filter(n => !cc.notices.has(n.id));
     fresh.forEach(n => cc.notices.add(n.id));
-    if (fresh.length) showNotice(fresh[fresh.length - 1]);
-    if (fresh.some(n => n.kind === "Done")) buddyCheer(5000);
+    const recent = fresh.filter(n => pcNow() - Date.parse(n.at) < 30000);
+    if (recent.length) showNotice(recent[recent.length - 1]);
+    if (recent.some(n => n.kind === "Done")) buddyCheer(5000);
+    // Après « a fini », la mascotte ne lit plus tant que la session n'a pas repris.
+    notices.filter(n => n.kind === "Done").forEach(n => { cc.lastDoneAt = Math.max(cc.lastDoneAt, Date.parse(n.at) || 0); });
     renderNotices(notices);
     renderCard(); tickBuddy(new Date());
   }
@@ -1348,11 +1378,16 @@ button.on { border-color: var(--accent); color: var(--accent); }
   // Démo, sans le PC : #demo-claude, #demo-claude-risque, ou un double toucher sur la mascotte.
   function showDemoCard(card) { cc.demo = card; renderCard(); softBeep(); }
   function checkHash() {
-    if (location.hash === "#demo-claude") showDemoCard(DEMO);
-    if (location.hash === "#demo-claude-risque") showDemoCard(DEMO_RISKY);
+    const demo = { "#demo-claude": DEMO, "#demo-claude-risque": DEMO_RISKY }[location.hash];
+    if (demo) {
+      showDemoCard(demo);
+      // Une seule fois : un rechargement de la page ne la remontre pas.
+      history.replaceState(null, "", location.pathname + location.search);
+    }
     checkPageHash();
   }
-  window.addEventListener("hashchange", checkHash); checkHash();
+  // Le premier passage se fait au démarrage, une fois le lien avec le PC prêt.
+  window.addEventListener("hashchange", checkHash);
   buddy.addEventListener("dblclick", () => showDemoCard(DEMO));
   renderSoundBtn();
 
@@ -1381,7 +1416,8 @@ button.on { border-color: var(--accent); color: var(--accent); }
   const live = { latest: null, lastMessageAt: Date.now(), openedAt: 0, refused: false, source: null, retry: null };
   window.edgeHub = live;
   function connectLive() {
-    if (!window.EventSource) return;
+    // Page cachée (tablette en veille) : pas de flux, et Claude Code n'attend pas un écran que personne ne regarde.
+    if (!window.EventSource || document.visibilityState === "hidden") return;
     clearTimeout(live.retry);
     if (live.source) live.source.close();
     live.openedAt = Date.now();
@@ -1411,6 +1447,12 @@ button.on { border-color: var(--accent); color: var(--accent); }
     if (silent > 15000 && Date.now() - live.openedAt > 15000) connectLive();
   }
   connectLive();
+  // Le flux se ferme quand la page est cachée (tablette en veille), et repart dès qu'elle revient.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "hidden") { connectLive(); return; }
+    clearTimeout(live.retry);
+    if (live.source) { live.source.close(); live.source = null; }
+  });
 
   // ---------- Boucle ----------
   let lastMinute = -1;
@@ -1419,7 +1461,7 @@ button.on { border-color: var(--accent); color: var(--accent); }
     // Une fois par minute, pas à chaque passage de la seconde 0.
     if (now.getMinutes() !== lastMinute) { lastMinute = now.getMinutes(); tickNext(now); renderSession(); renderMeetings(); }
   }
-  renderHoursBtn(); renderCount(); renderTodos(); renderRemind(); renderNow(); renderIdeas(); setMode(25, false); showPage(page); checkPageHash(); loop();
+  renderHoursBtn(); renderCount(); renderTodos(); renderRemind(); renderNow(); renderIdeas(); setMode(25, false); showPage(page); checkHash(); loop();
   refreshCalendar(); setInterval(refreshCalendar, 60 * 1000);
   refreshMeetings(); setInterval(refreshMeetings, 30 * 1000);
   refreshClaude(); setInterval(refreshClaude, 30 * 1000);

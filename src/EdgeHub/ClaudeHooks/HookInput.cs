@@ -21,6 +21,9 @@ public sealed record HookInput(
     /// <summary>Beyond this, another tool's input is cut on the card, so the tablet may not allow it.</summary>
     public const int MaxSummaryLength = 2000;
 
+    /// <summary>Beyond this, a command is cut on the card, so the tablet may not allow it.</summary>
+    public const int MaxCommandLength = 8000;
+
     private static readonly JsonSerializerOptions Compact = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     public static HookInput From(JsonElement root)
@@ -49,7 +52,10 @@ public sealed record HookInput(
 
         if (SensitiveRules.Text(ToolInput, "command") is { } command)
         {
-            return Card(PermissionKind.Command, command, SensitiveRules.Text(ToolInput, "description"), sensitivity);
+            string? description = SensitiveRules.Text(ToolInput, "description");
+            return command.Length <= MaxCommandLength
+                ? Card(PermissionKind.Command, command, description, sensitivity)
+                : Card(PermissionKind.Command, command[..MaxCommandLength] + "…", description, With(sensitivity, TooLong));
         }
 
         if ((SensitiveRules.Text(ToolInput, "file_path") ?? SensitiveRules.Text(ToolInput, "notebook_path")) is { } file)

@@ -76,6 +76,17 @@ public sealed class StartupValidationTests
     }
 
     [Fact]
+    public void A_tablet_address_must_be_an_ip_address()
+    {
+        var failure = Assert.Throws<OptionsValidationException>(() => ValidatedClaudeCode(new() { ["ClaudeCode:TabletAddresses:0"] = "tablette" }));
+        Assert.Contains("ClaudeCode:TabletAddresses:0", failure.Message, StringComparison.Ordinal);
+
+        ClaudeCodeOptions tablet = ValidatedClaudeCode(new() { ["ClaudeCode:TabletAddresses:0"] = "192.168.1.50" });
+        Assert.Equal([System.Net.IPAddress.Parse("192.168.1.50")], tablet.Tablets());
+        Assert.Empty(ValidatedClaudeCode([]).Tablets());
+    }
+
+    [Fact]
     public void The_hooks_settings_are_read_and_the_hooks_are_off_by_default()
     {
         ClaudeCodeOptions defaults = ValidatedClaudeCode([]);

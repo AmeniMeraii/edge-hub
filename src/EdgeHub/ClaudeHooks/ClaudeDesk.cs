@@ -76,17 +76,23 @@ public sealed record PermissionCard(
 
 public sealed record Notice(string Id, NoticeKind Kind, string Session, DateTimeOffset At);
 
-/// <summary>The waiting requests, oldest first, and the notices of the last hour, oldest first.</summary>
-public sealed record DeskState(IReadOnlyList<PermissionCard> Pending, IReadOnlyList<Notice> Notices);
+/// <summary>
+/// The waiting requests, oldest first, and the notices of the last hour, oldest first. <paramref name="Now"/> is the PC's
+/// time: the tablet reads the time left on the PC's clock, whatever its own says.
+/// </summary>
+public sealed record DeskState(IReadOnlyList<PermissionCard> Pending, IReadOnlyList<Notice> Notices, DateTimeOffset Now);
 
 /// <summary>
 /// Where Claude Code's requests wait for the tablet. A request waits until the tablet answers, until its time is up, or
 /// until Claude Code stops waiting; only an answer from the tablet gives a decision, and the service never decides on its
-/// own. Each decision taken on the tablet goes to <c>decisions.log</c>.
+/// own. Each decision taken on the tablet goes to <c>decisions.log</c>, once handed to Claude Code.
 /// </summary>
 public sealed class ClaudeDesk(TimeProvider time, DecisionLog decisions)
 {
     public const int MaxNotices = 20;
+
+    /// <summary>Beyond this, a request gets no decision at once: anything on the PC can post requests.</summary>
+    public const int MaxPending = 10;
     public static readonly TimeSpan NoticesFor = TimeSpan.FromHours(1);
 
     private readonly Lock _gate = new();
@@ -109,31 +115,43 @@ public sealed class ClaudeDesk(TimeProvider time, DecisionLog decisions)
             request.SessionId);
         lock (_gate)
         {
+            if (_pending.Count >= MaxPending)
+            {
+                return null;
+            }
+
             _pending.Add(waiting);
         }
 
         OnChanged();
+        Verdict? verdict;
         try
         {
-            return await waiting.Answer.Task.WaitAsync(wait, time, cancellationToken).ConfigureAwait(false);
+            verdict = await waiting.Answer.Task.WaitAsync(wait, time, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception e) when (e is TimeoutException or OperationCanceledException)
         {
             lock (_gate)
             {
-                if (waiting.Verdict is { } answered)
+                // The tablet may have answered at the very last moment: its answer stands.
+                verdict = waiting.Verdict;
+                if (verdict is null)
                 {
-                    // The tablet answered at the very last moment: its answer stands.
-                    return answered;
+                    waiting.Closed = true;
+                    _pending.Remove(waiting);
                 }
-
-                waiting.Closed = true;
-                _pending.Remove(waiting);
             }
 
-            OnChanged();
-            return null;
+            if (verdict is null)
+            {
+                OnChanged();
+                return null;
+            }
         }
+
+        // Logged once handed back: a decision Claude Code no longer waited for says so.
+        decisions.Record(waiting.Card, verdict.Value, delivered: !cancellationToken.IsCancellationRequested);
+        return verdict;
     }
 
     public AnswerResult Answer(string id, Verdict verdict)
@@ -157,8 +175,6 @@ public sealed class ClaudeDesk(TimeProvider time, DecisionLog decisions)
             _pending.Remove(answered);
         }
 
-        // Logged before Claude Code goes on.
-        decisions.Record(answered.Card, verdict);
         answered.Answer.TrySetResult(verdict);
         OnChanged();
         return AnswerResult.Done;
@@ -200,7 +216,7 @@ public sealed class ClaudeDesk(TimeProvider time, DecisionLog decisions)
         lock (_gate)
         {
             ForgetOldNotices(now);
-            return new DeskState(_pending.Select(w => w.Card).ToList(), _notices.ToList());
+            return new DeskState(_pending.Select(w => w.Card).ToList(), _notices.ToList(), now);
         }
     }
 
@@ -217,7 +233,7 @@ public sealed class ClaudeDesk(TimeProvider time, DecisionLog decisions)
 
         public string? SessionId { get; } = sessionId;
 
-        public TaskCompletionSource<Verdict?> Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<Verdict> Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         /// <summary>Answered or given up; changed under the desk's lock only.</summary>
         public bool Closed { get; set; }

@@ -1,5 +1,6 @@
 using System.Net;
 using EdgeHub.ClaudeHooks;
+using Microsoft.AspNetCore.Http;
 
 namespace EdgeHub.Tests.ClaudeHooks;
 
@@ -42,6 +43,43 @@ public sealed class ThisPcTests
     public void A_request_without_an_address_was_made_inside_the_service()
     {
         Assert.True(ThisPc.IsTheCaller(remote: null, local: null, own: []));
+    }
+
+    [Theory]
+    [InlineData("172.28.144.7", true)]
+    [InlineData("172.28.159.254", true)]
+    [InlineData("172.28.160.1", false)]
+    [InlineData("::ffff:172.28.150.3", true)]
+    [InlineData("fd00:1::42", true)]
+    [InlineData("fd00:2::42", false)]
+    public void A_wsl_distribution_or_a_virtual_machine_of_the_pc_is_the_pc(string remote, bool isThePc)
+    {
+        // The host's side of WSL 2 (vEthernet) is 172.28.144.1/20; a guest gets another address of that network.
+        VirtualNetwork[] virtualNetworks = [new(IPAddress.Parse("172.28.144.1"), 20), new(IPAddress.Parse("fd00:1::1"), 64)];
+
+        Assert.Equal(isThePc, ThisPc.IsTheCaller(IPAddress.Parse(remote), local: Lan, Own, virtualNetworks));
+    }
+
+    [Theory]
+    [InlineData("192.0.2.50", true)]
+    [InlineData("::ffff:192.0.2.50", true)]
+    [InlineData("192.0.2.51", false)]
+    [InlineData("127.0.0.1", false)]
+    public void Only_the_tablets_addresses_may_decide_when_they_are_set(string remote, bool mayDecide)
+    {
+        var connection = new DefaultHttpContext().Connection;
+        connection.RemoteIpAddress = IPAddress.Parse(remote);
+
+        Assert.Equal(mayDecide, ThisPc.MayDecide(connection, [IPAddress.Parse("192.0.2.50")]));
+    }
+
+    [Fact]
+    public void Any_other_device_may_decide_without_tablet_addresses()
+    {
+        var connection = new DefaultHttpContext().Connection;
+        connection.RemoteIpAddress = IPAddress.Parse("192.0.2.51");
+
+        Assert.True(ThisPc.MayDecide(connection, []));
     }
 
     [Fact]

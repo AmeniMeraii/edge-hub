@@ -105,6 +105,16 @@ public sealed class HookInputTests
     }
 
     [Fact]
+    public void A_command_too_long_to_show_whole_cannot_be_allowed_from_the_tablet()
+    {
+        PermissionRequestInfo request = Permission("PowerShell", new { command = "echo " + new string('x', 9000) });
+
+        Assert.Equal(HookInput.MaxCommandLength + 1, request.Summary.Length);
+        Assert.True(request.Sensitive);
+        Assert.Equal(HookInput.TooLong, request.Reason);
+    }
+
+    [Fact]
     public void A_request_without_tool_or_input_still_makes_a_card()
     {
         PermissionRequestInfo request = Read(new { session_id = "s" }).ToPermission("Claude Code", Rules);

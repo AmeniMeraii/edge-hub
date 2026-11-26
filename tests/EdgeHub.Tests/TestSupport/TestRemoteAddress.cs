@@ -12,8 +12,8 @@ internal sealed class TestRemoteAddress : IStartupFilter
 {
     public const string Header = "X-Test-Remote-Ip";
 
-    /// <summary>An invented address of the tablet on the home network.</summary>
-    public const string Tablet = "192.168.1.50";
+    /// <summary>An invented address of the tablet, from a range kept for documentation: never one of the PC's.</summary>
+    public const string Tablet = "192.0.2.50";
 
     public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
     {

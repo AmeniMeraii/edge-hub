@@ -6,7 +6,8 @@ namespace EdgeHub.ClaudeHooks;
 
 /// <summary>
 /// <c>decisions.log</c>: one line for each decision taken on the tablet (PLAN 4.7), with the time, the session, the
-/// folder, the tool and the command or file. A request the tablet did not decide leaves no line. No folder: no log.
+/// folder, the tool and the command, the file, or the tool's input. A request the tablet did not decide leaves no line;
+/// a decision Claude Code no longer waited for says so. No folder: no log. Writing never fails the decision.
 /// </summary>
 public sealed partial class DecisionLog(string? folder, TimeProvider time, ILogger? logger = null)
 {
@@ -17,7 +18,7 @@ public sealed partial class DecisionLog(string? folder, TimeProvider time, ILogg
     private readonly ILogger _logger = logger ?? NullLogger.Instance;
     private readonly Lock _gate = new();
 
-    public void Record(PermissionCard card, Verdict verdict)
+    public void Record(PermissionCard card, Verdict verdict, bool delivered = true)
     {
         ArgumentNullException.ThrowIfNull(card);
         if (string.IsNullOrWhiteSpace(folder))
@@ -27,7 +28,7 @@ public sealed partial class DecisionLog(string? folder, TimeProvider time, ILogg
 
         string line = string.Create(
             CultureInfo.InvariantCulture,
-            $"{time.GetLocalNow():yyyy-MM-dd HH:mm:ss zzz} · {Said(verdict)} · session {OneLine(card.Session)} · dossier {OneLine(card.Folder ?? "?")} · {OneLine(card.Tool)} · {OneLine(card.Summary)}\n");
+            $"{time.GetLocalNow():yyyy-MM-dd HH:mm:ss zzz} · {Said(verdict)}{(delivered ? "" : " (Claude Code n'attendait plus)")} · session {OneLine(card.Session)} · dossier {OneLine(card.Folder ?? "?")} · {OneLine(card.Tool)} · {OneLine(card.Summary)}\n");
         try
         {
             lock (_gate)
@@ -36,7 +37,7 @@ public sealed partial class DecisionLog(string? folder, TimeProvider time, ILogg
                 File.AppendAllText(Path.Combine(folder, FileName), line, Utf8);
             }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        catch (Exception e) when (e is not OutOfMemoryException)
         {
             // The decision still goes to Claude Code. The line is not logged: it holds the command.
             LogNotWritten(_logger, e.GetType().Name);

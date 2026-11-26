@@ -95,6 +95,9 @@ builder.Services.AddSingleton<EventRecorder>();
 builder.Services.AddSingleton<WeekMetrics>();
 builder.Services.AddHostedService<PreparationWatch>();
 builder.Services.AddSingleton<LiveStateHub>();
+builder.Services.AddSingleton(services => new HookSettings(
+    services.GetRequiredService<Microsoft.Extensions.Options.IOptions<ClaudeCodeOptions>>().Value,
+    services.GetRequiredService<IWebHostEnvironment>().ContentRootPath));
 builder.Services.AddSingleton(services => new DecisionLog(
     services.GetRequiredService<Microsoft.Extensions.Options.IOptions<ClaudeCodeOptions>>().Value.ResolvedDecisionsFolder(),
     services.GetRequiredService<TimeProvider>(),
@@ -112,14 +115,23 @@ builder.Services.AddHealthChecks();
 
 var app = builder.Build();
 
+// The hooks' token, rules and tablets are read now, once: a settings file changed while the service runs, by an agent
+// working in its folder say, changes nothing until the next start. The tablet's token is read the same way, when the
+// request pipeline is built.
+_ = app.Services.GetRequiredService<HookSettings>();
+
+// The screen's files are served from the service's own assembly, never from the disk: a page changed in the folder
+// cannot run on the tablet until the service is built and started again.
+app.Environment.WebRootFileProvider = new Microsoft.Extensions.FileProviders.EmbeddedFileProvider(typeof(Program).Assembly, "EdgeHub.wwwroot");
+
 app.UseMiddleware<AccessTokenMiddleware>();
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
 app.MapHealthChecks("/health");
-app.MapGet("/api/stream", (HttpContext context, LiveStateHub hub, ClaudeDesk desk, IHostApplicationLifetime lifetime, CancellationToken requestAborted) =>
+app.MapGet("/api/stream", (HttpContext context, LiveStateHub hub, ClaudeDesk desk, HookSettings hooks, IHostApplicationLifetime lifetime, CancellationToken requestAborted) =>
     TypedResults.ServerSentEvents(
-        StreamMessages(hub, desk, fromAnotherDevice: !ThisPc.IsTheCaller(context.Connection), requestAborted, lifetime.ApplicationStopping),
+        StreamMessages(hub, desk, canDecide: ThisPc.MayDecide(context.Connection, hooks.Tablets), requestAborted, lifetime.ApplicationStopping),
         eventType: "state"));
 
 app.MapGet("/api/calendar/today", (CalendarToday today, CancellationToken cancellationToken) => today.GetAsync(cancellationToken));
@@ -143,13 +155,14 @@ static string? PublishedContentRoot() =>
 static async IAsyncEnumerable<StreamMessage> StreamMessages(
     LiveStateHub hub,
     ClaudeDesk desk,
-    bool fromAnotherDevice,
+    bool canDecide,
     CancellationToken requestAborted,
     CancellationToken stopping,
     [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken enumeration = default)
 {
     using var ending = CancellationTokenSource.CreateLinkedTokenSource(requestAborted, stopping, enumeration);
-    IAsyncEnumerator<LiveState> states = hub.Subscribe(fromAnotherDevice, ending.Token).GetAsyncEnumerator(ending.Token);
+    // Only a screen that may decide makes a request wait for it.
+    IAsyncEnumerator<LiveState> states = hub.Subscribe(fromAnotherDevice: canDecide, ending.Token).GetAsyncEnumerator(ending.Token);
     try
     {
         while (true)
@@ -166,7 +179,7 @@ static async IAsyncEnumerable<StreamMessage> StreamMessages(
                 yield break;
             }
 
-            yield return StreamMessage.From(states.Current, desk.Snapshot());
+            yield return StreamMessage.From(states.Current, desk.Snapshot(), canDecide);
         }
     }
     finally

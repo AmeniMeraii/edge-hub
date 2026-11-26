@@ -191,6 +191,46 @@ public sealed class ClaudeDeskTests : IDisposable
     }
 
     [Fact]
+    public async Task Gives_no_decision_at_once_when_too_many_requests_wait()
+    {
+        ClaudeDesk desk = Desk();
+        List<Task<Verdict?>> waiting = Enumerable.Range(0, ClaudeDesk.MaxPending).Select(i => desk.AskAsync(Request($"mkdir d{i}"), Wait, Ct)).ToList();
+
+        Task<Verdict?> oneMore = desk.AskAsync(Request("mkdir one-more"), Wait, Ct);
+
+        Assert.True(oneMore.IsCompleted);
+        Assert.Null(await oneMore);
+        Assert.Equal(ClaudeDesk.MaxPending, desk.Snapshot().Pending.Count);
+        _time.Advance(Wait);
+        await Task.WhenAll(waiting);
+    }
+
+    [Fact]
+    public void Gives_the_pcs_time_with_its_state()
+    {
+        Assert.Equal(Now, Desk().Snapshot().Now);
+    }
+
+    [Fact]
+    public void Says_when_claude_code_no_longer_waited_for_a_decision()
+    {
+        new DecisionLog(_folder.FullName, _time).Record(Card(), Verdict.Allow, delivered: false);
+
+        Assert.Contains("autorisé depuis la tablette (Claude Code n'attendait plus)", Assert.Single(File.ReadAllLines(DecisionsLog)), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Writing_the_log_never_fails_a_decision()
+    {
+        var log = new DecisionLog("C:\\no\0such\\folder", _time);
+
+        log.Record(Card(), Verdict.Allow);
+    }
+
+    private static PermissionCard Card() =>
+        new("c1", "DEMO-101", "PowerShell", PermissionKind.Command, "git push origin main", null, "bookshelf", false, null, Now, Now + Wait);
+
+    [Fact]
     public void Keeps_the_latest_notices_for_the_screen()
     {
         ClaudeDesk desk = Desk();

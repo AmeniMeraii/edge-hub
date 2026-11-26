@@ -5,7 +5,6 @@ using EdgeHub.Security;
 using EdgeHub.Streaming;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Options;
 
 namespace EdgeHub.ClaudeHooks;
 
@@ -23,6 +22,9 @@ public static partial class ClaudeHookEndpoints
 
     private static readonly JsonSerializerOptions AnswerJson = new(JsonSerializerDefaults.Web);
 
+    /// <summary>Tools whose « allow » would mean something else than a permission (approve a plan, skip a question): always on the PC.</summary>
+    private static readonly HashSet<string> PcOnlyTools = new(StringComparer.OrdinalIgnoreCase) { "ExitPlanMode", "AskUserQuestion" };
+
     public static IEndpointRouteBuilder MapClaudeHooks(this IEndpointRouteBuilder app)
     {
         var limit = new RequestSizeLimitAttribute(MaxHookBytes);
@@ -39,13 +41,13 @@ public static partial class ClaudeHookEndpoints
 
     private static async Task<IResult> PermissionAsync(
         HttpContext context,
-        [FromServices] IOptionsMonitor<ClaudeCodeOptions> options,
+        [FromServices] HookSettings settings,
         [FromServices] ClaudeDesk desk,
         [FromServices] LiveStateHub hub,
         [FromServices] IClaudeSessionReader sessions,
+        [FromServices] IHostApplicationLifetime lifetime,
         [FromServices] ILoggerFactory loggers)
     {
-        ClaudeCodeOptions settings = options.CurrentValue;
         if (Refusal(context, settings) is { } refusal)
         {
             return refusal;
@@ -61,20 +63,37 @@ public static partial class ClaudeHookEndpoints
 
             HookInput input = HookInput.From(body.RootElement);
             ILogger logger = loggers.CreateLogger(typeof(ClaudeHookEndpoints));
+            if (input.ToolName is { } tool && PcOnlyTools.Contains(tool))
+            {
+                LogPermission(logger, tool, "réservée au PC");
+                return NoDecision;
+            }
+
             if (hub.ScreensElsewhere == 0)
             {
                 LogPermission(logger, input.ToolName ?? "?", "aucun écran connecté, question posée sur le PC");
                 return NoDecision;
             }
 
-            PermissionRequestInfo request = input.ToPermission(sessions.NameOf(input.TranscriptPath, input.Cwd), settings.Rules());
-            Verdict? verdict = await desk.AskAsync(request, TimeSpan.FromSeconds(settings.PermissionTimeoutSeconds), context.RequestAborted).ConfigureAwait(false);
+            PermissionRequestInfo request = input.ToPermission(sessions.NameOf(input.TranscriptPath, input.Cwd), settings.Rules);
+
+            // Claude Code stops waiting, or the service stops: either way, no decision at once.
+            using var waiting = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, lifetime.ApplicationStopping);
+            Verdict? verdict = await desk.AskAsync(request, settings.Wait, waiting.Token).ConfigureAwait(false);
+            bool gaveUp = waiting.IsCancellationRequested;
+            if (verdict is null && !gaveUp)
+            {
+                // Its time is up, or too many requests wait: the question goes back to the PC, and the tablet says so.
+                desk.Notify(NoticeKind.NeedsYou, request.Session);
+            }
+
             LogPermission(logger, request.Tool, verdict switch
             {
                 Verdict.Allow => "autorisée depuis la tablette",
                 Verdict.Deny => "refusée depuis la tablette",
                 Verdict.OnPc => "renvoyée au PC depuis la tablette",
                 _ when context.RequestAborted.IsCancellationRequested => "Claude Code n'attend plus",
+                _ when gaveUp => "service arrêté, question posée sur le PC",
                 _ => "pas de réponse à temps, question posée sur le PC",
             });
 
@@ -89,11 +108,11 @@ public static partial class ClaudeHookEndpoints
 
     private static async Task<IResult> NotificationAsync(
         HttpContext context,
-        [FromServices] IOptionsMonitor<ClaudeCodeOptions> options,
+        [FromServices] HookSettings settings,
         [FromServices] ClaudeDesk desk,
         [FromServices] IClaudeSessionReader sessions)
     {
-        if (Refusal(context, options.CurrentValue) is { } refusal)
+        if (Refusal(context, settings) is { } refusal)
         {
             return refusal;
         }
@@ -127,11 +146,11 @@ public static partial class ClaudeHookEndpoints
     /// <summary>The end of a turn. Always an empty answer: any other could keep Claude Code going.</summary>
     private static async Task<IResult> StopAsync(
         HttpContext context,
-        [FromServices] IOptionsMonitor<ClaudeCodeOptions> options,
+        [FromServices] HookSettings settings,
         [FromServices] ClaudeDesk desk,
         [FromServices] IClaudeSessionReader sessions)
     {
-        if (Refusal(context, options.CurrentValue) is { } refusal)
+        if (Refusal(context, settings) is { } refusal)
         {
             return refusal;
         }
@@ -151,7 +170,7 @@ public static partial class ClaudeHookEndpoints
         }
     }
 
-    private static IResult Answer(string id, string answer, HttpContext context, [FromServices] ClaudeDesk desk)
+    private static IResult Answer(string id, string answer, HttpContext context, [FromServices] ClaudeDesk desk, [FromServices] HookSettings settings)
     {
         Verdict? verdict = answer switch
         {
@@ -165,8 +184,8 @@ public static partial class ClaudeHookEndpoints
             return TypedResults.NotFound();
         }
 
-        // Anything running on the PC could press Allow: only another device may decide.
-        if (chosen != Verdict.OnPc && ThisPc.IsTheCaller(context.Connection))
+        // Anything running on the PC could press Allow: only another device may decide, the tablet's when it is set.
+        if (chosen != Verdict.OnPc && !ThisPc.MayDecide(context.Connection, settings.Tablets))
         {
             return TypedResults.StatusCode(StatusCodes.Status403Forbidden);
         }
@@ -180,9 +199,9 @@ public static partial class ClaudeHookEndpoints
     }
 
     /// <summary>404 when the hooks are off or the call comes from another device, 401 without the hooks' token.</summary>
-    private static IResult? Refusal(HttpContext context, ClaudeCodeOptions settings)
+    private static IResult? Refusal(HttpContext context, HookSettings settings)
     {
-        if (string.IsNullOrEmpty(settings.HookTokenHash) || !ThisPc.IsTheCaller(context.Connection))
+        if (string.IsNullOrEmpty(settings.TokenHash) || !ThisPc.IsTheCaller(context.Connection))
         {
             return TypedResults.NotFound();
         }
@@ -190,7 +209,7 @@ public static partial class ClaudeHookEndpoints
         const string Scheme = "Bearer ";
         string header = context.Request.Headers.Authorization.ToString();
         string? presented = header.StartsWith(Scheme, StringComparison.OrdinalIgnoreCase) ? header[Scheme.Length..].Trim() : null;
-        return AccessToken.Matches(presented, settings.HookTokenHash) ? null : TypedResults.Unauthorized();
+        return AccessToken.Matches(presented, settings.TokenHash) ? null : TypedResults.Unauthorized();
     }
 
     private static async Task<(JsonDocument? Body, IResult? Unreadable)> ReadAsync(HttpRequest request)

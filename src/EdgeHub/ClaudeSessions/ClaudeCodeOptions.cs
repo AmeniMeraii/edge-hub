@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Net;
 using EdgeHub.ClaudeHooks;
 using EdgeHub.Configuration;
 
@@ -36,12 +37,19 @@ public sealed class ClaudeCodeOptions : IValidatableObject
     /// <summary>Where <c>decisions.log</c> goes: <c>%LOCALAPPDATA%\EdgeHub</c> by default. Empty: no log.</summary>
     public string DecisionsFolder { get; set; } = Path.Combine("%LOCALAPPDATA%", "EdgeHub");
 
+    /// <summary>
+    /// The tablet's addresses (a fixed address set on the router). Empty: any device other than the PC may Allow or
+    /// Refuse; set: only these, and only their screens make a request wait.
+    /// </summary>
+    public List<string> TabletAddresses { get; set; } = [];
+
     /// <summary>The folder as a full path, or null when the session reader is off.</summary>
     public string? ResolvedFolder() => FolderSetting.Resolve(ProjectsFolder);
 
     public string? ResolvedDecisionsFolder() => FolderSetting.Resolve(DecisionsFolder);
 
-    public SensitiveRules Rules() => new(SensitiveCommands ?? SensitiveRules.Defaults);
+    public IReadOnlyList<IPAddress> Tablets() =>
+        TabletAddresses.Select(text => IPAddress.TryParse(text, out IPAddress? address) ? address : null).OfType<IPAddress>().ToList();
 
     /// <summary>Checked at startup with the hash of the tablet's token: one token must never open both doors.</summary>
     public static bool UsesItsOwnToken(ClaudeCodeOptions hooks, string? tabletTokenHash)
@@ -60,6 +68,14 @@ public sealed class ClaudeCodeOptions : IValidatableObject
         if (FolderSetting.UnknownVariable(DecisionsFolder) is { } unknownDecisions)
         {
             yield return new ValidationResult($"ClaudeCode:DecisionsFolder nomme une variable d'environnement inconnue : {unknownDecisions}.", [nameof(DecisionsFolder)]);
+        }
+
+        for (int i = 0; i < TabletAddresses.Count; i++)
+        {
+            if (!IPAddress.TryParse(TabletAddresses[i], out _))
+            {
+                yield return new ValidationResult($"ClaudeCode:TabletAddresses:{i} « {TabletAddresses[i]} » n'est pas une adresse IP (exemple : 192.168.1.50).", [nameof(TabletAddresses)]);
+            }
         }
 
         for (int i = 0; i < (SensitiveCommands?.Count ?? 0); i++)
