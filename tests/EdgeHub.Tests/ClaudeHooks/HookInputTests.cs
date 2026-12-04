@@ -85,7 +85,7 @@ public sealed class HookInputTests
         PermissionRequestInfo request = Permission("Bash", new { command = "git push --force" });
 
         Assert.True(request.Sensitive);
-        Assert.Equal($"push forcé, {SensitiveRules.NotListed} : git", request.Reason);
+        Assert.Equal("push forcé", request.Reason);
     }
 
     [Fact]
@@ -127,11 +127,12 @@ public sealed class HookInputTests
     [Fact]
     public void A_command_too_long_to_show_whole_cannot_be_allowed_from_the_tablet()
     {
-        PermissionRequestInfo request = Permission("PowerShell", new { command = "git add " + new string('x', 9000) });
+        // Beyond the length the card shows, the command is not judged at all: what is cut is not read either.
+        PermissionRequestInfo request = Permission("PowerShell", new { command = "git push --force " + new string('x', 9000) });
 
         Assert.Equal(HookInput.MaxCommandLength + 1, request.Summary.Length);
         Assert.True(request.Sensitive);
-        Assert.EndsWith(HookInput.TooLong, request.Reason, StringComparison.Ordinal);
+        Assert.Equal(HookInput.TooLong, request.Reason);
     }
 
     [Fact]

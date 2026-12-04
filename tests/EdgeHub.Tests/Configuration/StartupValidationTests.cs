@@ -78,6 +78,8 @@ public sealed class StartupValidationTests
     [Theory]
     [InlineData("(unclosed")]
     [InlineData("")]
+    // Valid alone, but its comment would swallow the end the service puts around each pattern.
+    [InlineData(@"(?x) git \s+ status   # read only")]
     public void A_tablet_command_needs_a_valid_pattern(string pattern)
     {
         var failure = Assert.Throws<OptionsValidationException>(() => ValidatedClaudeCode(new() { ["ClaudeCode:TabletCommands:0"] = pattern }));

@@ -50,10 +50,14 @@ public sealed record HookInput(
     {
         ArgumentNullException.ThrowIfNull(rules);
         string tool = ToolName ?? "?";
-        Sensitivity sensitivity = rules.Check(ToolName, ToolInput, Cwd);
         string? folder = ProjectPaths.FolderName(Cwd);
 
-        if (SensitiveRules.Text(ToolInput, "command") is { } command)
+        // A command too long to show whole cannot be allowed anyway: it is not judged, so that no input, however long,
+        // keeps the rules busy.
+        string? command = SensitiveRules.Text(ToolInput, "command");
+        Sensitivity sensitivity = command is { Length: > MaxCommandLength } ? new Sensitivity(true, null) : rules.Check(ToolName, ToolInput, Cwd);
+
+        if (command is not null)
         {
             string? description = SensitiveRules.Text(ToolInput, "description");
             if (description is not null && SensitiveRules.HasHiddenCharacters(description))

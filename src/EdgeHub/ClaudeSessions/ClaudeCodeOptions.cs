@@ -35,8 +35,8 @@ public sealed class ClaudeCodeOptions : IValidatableObject
     public List<SensitiveRule>? SensitiveCommands { get; set; }
 
     /// <summary>
-    /// The commands the tablet may allow, as regular expressions that each match a whole command of a chain. Null:
-    /// <see cref="SensitiveRules.TabletDefaults"/>; a list replaces them.
+    /// Commands the tablet may allow besides <see cref="SensitiveRules.TabletDefaults"/>, as regular expressions that each
+    /// match a whole command of a chain. To keep a listed command off the tablet, give it a rule in <see cref="SensitiveCommands"/>.
     /// </summary>
     public List<string>? TabletCommands { get; set; }
 
@@ -100,7 +100,7 @@ public sealed class ClaudeCodeOptions : IValidatableObject
 
         for (int i = 0; i < (TabletCommands?.Count ?? 0); i++)
         {
-            if (SensitiveRules.PatternError(TabletCommands![i]) is { } error)
+            if (SensitiveRules.TabletCommandError(TabletCommands![i]) is { } error)
             {
                 yield return new ValidationResult($"ClaudeCode:TabletCommands:{i} n'est pas une expression régulière valide : {error}", [nameof(TabletCommands)]);
             }

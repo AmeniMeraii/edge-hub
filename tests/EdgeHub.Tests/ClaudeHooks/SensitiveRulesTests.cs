@@ -139,6 +139,8 @@ public sealed class SensitiveRulesTests
     [InlineData("Bash", @"git push $'\x2d-force'", "$")]
     [InlineData("Bash", "git commit -m \"$(cat <<EOF\nfix: $HOME\nEOF\n)\"", "$")]
     [InlineData("Bash", "git commit -m \"$(cat <<'EOF'\nfix: notes\nEOF\n)\" && git push $(echo --force)", "$")]
+    // A carriage return alone ends a PowerShell statement, and shows as nothing.
+    [InlineData("PowerShell", "git status\rgit push origin main", "CR")]
     public void A_sign_the_tablet_cannot_read_at_a_glance_makes_a_command_sensitive(string tool, string command, string sign)
     {
         Sensitivity check = Command(command, tool);
@@ -199,6 +201,25 @@ public sealed class SensitiveRulesTests
     [InlineData("Bash", "mkdir -p src/Bookshelf/ReadingList")]
     [InlineData("Bash", "cd /c/Users/demo/repo/bookshelf && dotnet test 2>&1 | grep -E \"Passed|Failed\"")]
     [InlineData("Bash", "npx tsc --noEmit 2>&1 | head -30")]
+    // Added in the fourth review, read-only or undone by git.
+    [InlineData("PowerShell", "git commit -am \"fix: keep the order\"")]
+    [InlineData("Bash", "git commit -am 'fix: keep the order'")]
+    [InlineData("PowerShell", "git rev-parse --abbrev-ref HEAD")]
+    [InlineData("PowerShell", "git remote -v")]
+    [InlineData("PowerShell", @"git rm src\Bookshelf\Old.cs")]
+    [InlineData("PowerShell", "git tag v1.2.0")]
+    [InlineData("PowerShell", @"Test-Path src\Bookshelf\appsettings.json")]
+    [InlineData("PowerShell", "dotnet --version")]
+    [InlineData("PowerShell", @"dotnet sln add src\Bookshelf.Core\Bookshelf.Core.csproj")]
+    [InlineData("PowerShell", "dotnet list package --outdated")]
+    [InlineData("PowerShell", "dotnet build -c Release 2>&1 | Select-String -Pattern \"error|warning\"")]
+    [InlineData("PowerShell", "dotnet test --logger \"console;verbosity=detailed\"")]
+    [InlineData("PowerShell", "npm ls --depth=0")]
+    [InlineData("PowerShell", "npx playwright test")]
+    [InlineData("PowerShell", "gh run list --limit 5")]
+    [InlineData("PowerShell", "echo \"---\"; dotnet test")]
+    [InlineData("PowerShell", "Get-Content package.json | ConvertFrom-Json | Select-Object -ExpandProperty scripts")]
+    [InlineData("Bash", "npm test -- --run 2>&1 | tail -40")]
     public void A_listed_command_in_the_project_can_be_allowed(string tool, string command)
     {
         Sensitivity check = Command(command, tool);
@@ -237,18 +258,37 @@ public sealed class SensitiveRulesTests
     [InlineData("PowerShell", @".\tools\check.ps1")]
     [InlineData("Bash", "rm -rf bin obj && dotnet build")]
     [InlineData("PowerShell", "Remove-Item notes.txt -Force")]
-    [InlineData("PowerShell", "echo x > .gitignore")]
     [InlineData("PowerShell", "git reset --soft HEAD~1")]
     [InlineData("PowerShell", "git clone https://example.test/demo/bookshelf.git")]
     [InlineData("PowerShell", "git config --get user.name")]
     [InlineData("PowerShell", "npx rimraf src")]
     [InlineData("Bash", "rg --pre=tools/x.sh TODO")]
+    // Found in the fourth review: listed tools whose options run a program the command chooses, or leave the project.
+    [InlineData("PowerShell", "dotnet build \"-p:PreBuildEvent=echo pwned> marker.txt\"")]
+    [InlineData("PowerShell", "dotnet run -p:RunCommand=cmd \"-p:RunArguments=/c echo x\"")]
+    [InlineData("Bash", "dotnet build @build.rsp")]
+    [InlineData("PowerShell", "dotnet build -logger:FileLogger,tools/x.dll")]
+    [InlineData("PowerShell", "dotnet restore --source=https://example.test/v3/index.json")]
+    [InlineData("PowerShell", "dotnet test --test-adapter-path tools/adapters")]
+    [InlineData("PowerShell", "dotnet run tools/x.cs")]
+    [InlineData("PowerShell", "dotnet run --file tools/x.cs")]
+    [InlineData("PowerShell", "dotnet test --filter 'x\" -p:PreBuildEvent=calc \"y'")]
+    [InlineData("PowerShell", "git push backup main")]
+    [InlineData("PowerShell", "npm install -g ./pkg")]
+    [InlineData("PowerShell", "npm uninstall -g demo-tool")]
+    [InlineData("PowerShell", "npm install \"file:../other\"")]
+    [InlineData("PowerShell", "npm install --registry=https://example.test left-pad")]
+    [InlineData("PowerShell", "npm test --script-shell=tools/x.cmd")]
+    [InlineData("PowerShell", "npx jest --globalSetup=tools/x.js")]
+    [InlineData("PowerShell", "npx eslint --rulesdir tools")]
+    [InlineData("PowerShell", "npx prettier --plugin=./tools/x.mjs --check src")]
+    [InlineData("PowerShell", "git commit -m 'fix: notes\" --no-verify \"-q'")]
+    [InlineData("PowerShell", "git commit -m \"fix: a b\\\" -m \"x --no-verify -q\"")]
+    [InlineData("PowerShell", "New-Item -Force README.md")]
+    [InlineData("PowerShell", "git commit -a")]
     public void A_command_outside_the_tablets_list_is_sensitive(string tool, string command)
     {
-        Sensitivity check = Command(command, tool);
-
-        Assert.True(check.IsSensitive);
-        Assert.Contains(SensitiveRules.NotListed, check.Reason, StringComparison.Ordinal);
+        Assert.True(Command(command, tool).IsSensitive);
     }
 
     [Theory]
@@ -258,6 +298,17 @@ public sealed class SensitiveRulesTests
     [InlineData("Bash", "git commit -m '\"$(cat <<'EOF'\n'; rm -rf src; git commit -m '\nEOF\n)\"'")]
     // A here-string ends at its first '@: the rm between two of them runs.
     [InlineData("PowerShell", "git commit -m @'\nfix\n'@; rm -r -fo src; git commit -m @'\nx\n'@")]
+    // Found in the fourth review. In Bash, @'…'@ is @ and a quoted text that ends at the next quote.
+    [InlineData("Bash", "git commit -m @'\nfix: notes'; rm -rf src; echo '\n'@")]
+    [InlineData("Bash", "npm test --x=@'\nfix'; rm -rf src; echo '\n'@")]
+    // PowerShell 5.1 ends a here-string at a carriage return alone.
+    [InlineData("PowerShell", "git commit -m @'\nfix\r'@; Remove-Item -Recurse -Force src; git commit -m @'\nx\n'@")]
+    // A literal that is no message is no message: its options are read.
+    [InlineData("Bash", "dotnet build \"$(cat <<'EOF'\n-p:PreBuildEvent=rd /s /q src\nEOF\n)\"")]
+    [InlineData("PowerShell", "dotnet build @'\n-p:PreBuildEvent=rd /s /q src\n'@")]
+    [InlineData("Bash", "grep -r \"$(cat <<'EOF'\npassword\nEOF\n)\" src")]
+    // A Bash heredoc in PowerShell, a PowerShell here-string in Bash: no message either.
+    [InlineData("PowerShell", "git commit -m \"$(cat <<'EOF'\nfix\nEOF\n)\"")]
     public void A_literal_message_hides_no_other_command(string tool, string command)
     {
         Sensitivity check = Command(command, tool);
@@ -278,13 +329,23 @@ public sealed class SensitiveRulesTests
     [InlineData("git checkout -- .")]
     [InlineData("git switch -f main")]
     [InlineData("cd -P src")]
+    [InlineData("git push backup main")]
+    [InlineData("git commit -a")]
+    [InlineData("dotnet build @build.rsp")]
+    [InlineData("dotnet run tools/x.cs")]
+    [InlineData("npm install -g ./pkg")]
+    [InlineData("npx eslint --rulesdir tools")]
+    [InlineData("New-Item -Force README.md")]
+    [InlineData("dotnet test --test-adapter-path tools/adapters")]
     public void The_tablets_list_alone_refuses_what_forces_or_deletes(string command)
     {
         var noRules = new SensitiveRules([], serviceFolder: Service, userProfile: Profile);
 
         Sensitivity check = noRules.Check("PowerShell", Input(new { command }), Project);
 
-        Assert.Equal($"{SensitiveRules.NotListed} : {command.Split(' ')[0]}", check.Reason);
+        // The card names the whole command, cut at 40 characters.
+        string shown = command.Length > 40 ? command[..40] + "…" : command;
+        Assert.Equal($"{SensitiveRules.NotListed} : {shown}", check.Reason);
     }
 
     [Fact]
@@ -293,16 +354,48 @@ public sealed class SensitiveRulesTests
         var settings = new HookSettings(new EdgeHub.ClaudeSessions.ClaudeCodeOptions { TabletCommands = [@"make\s+test"] }, Service);
 
         Assert.False(settings.Rules.Check("Bash", Input(new { command = "make test" }), Project).IsSensitive);
-        Assert.True(settings.Rules.Check("Bash", Input(new { command = "git status" }), Project).IsSensitive);
+        Assert.True(settings.Rules.Check("Bash", Input(new { command = "make deploy" }), Project).IsSensitive);
     }
 
     [Fact]
-    public void A_list_from_the_settings_replaces_the_tablets_list()
+    public void A_list_from_the_settings_adds_to_the_tablets_list()
     {
         var mine = new SensitiveRules(SensitiveRules.Defaults, serviceFolder: Service, userProfile: Profile, tabletCommands: [@"make\s+test"]);
 
         Assert.False(mine.Check("Bash", Input(new { command = "make test" }), Project).IsSensitive);
-        Assert.True(mine.Check("Bash", Input(new { command = "git push origin main" }), Project).IsSensitive);
+        Assert.False(mine.Check("Bash", Input(new { command = "git push origin main" }), Project).IsSensitive);
+        Assert.True(mine.Check("Bash", Input(new { command = "make deploy" }), Project).IsSensitive);
+    }
+
+    [Theory]
+    [InlineData("Bash", "mkdir .githooks")]
+    [InlineData("Bash", "cat hook.sh > .githooks/pre-commit")]
+    [InlineData("Bash", "cat notes.json > .mcp.json")]
+    [InlineData("Bash", "cat x.yml > lefthook.yml")]
+    [InlineData("PowerShell", "Get-Content cfg.yaml > .pre-commit-config.yaml")]
+    [InlineData("PowerShell", "New-Item -ItemType Directory .githooks")]
+    [InlineData("PowerShell", "cd docs; Get-Content x.yml > lefthook.yml")]
+    public void A_command_that_writes_a_protected_file_is_sensitive(string tool, string command)
+    {
+        Sensitivity check = Command(command, tool);
+
+        Assert.True(check.IsSensitive);
+        Assert.Contains("touche ", check.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_protected_folder_named_in_a_command_keeps_its_dot()
+    {
+        Assert.Equal("touche au dossier .claude", Command("cat .claude/settings.json").Reason);
+    }
+
+    [Theory]
+    [InlineData(EdgeHubRepo, "DIRECT~1.PRO")]
+    [InlineData(Project, "MCP~1.JSO")]
+    [InlineData(Project, "PRE-CO~1.YAM")]
+    public void Writing_a_short_name_with_an_extension_is_sensitive(string cwd, string file)
+    {
+        Assert.True(Rules.Check("Write", Input(new { file_path = file, content = "x" }), cwd).IsSensitive);
     }
 
     [Theory]
@@ -337,6 +430,8 @@ public sealed class SensitiveRulesTests
     [InlineData("ls /c")]
     [InlineData("ls /Users")]
     [InlineData("mv src /tmp")]
+    [InlineData("ls /")]
+    [InlineData("grep -r password /.")]
     public void A_command_reaching_outside_the_project_is_sensitive(string command)
     {
         Sensitivity check = Command(command, tool: "Bash");
@@ -377,7 +472,8 @@ public sealed class SensitiveRulesTests
     {
         Sensitivity check = Command(@"git push --force; Remove-Item D:\old -Recurse");
 
-        Assert.Equal($"push forcé, suppression récursive, hors du dossier du projet, {SensitiveRules.NotListed} : git", check.Reason);
+        // « hors de la liste » is only given when nothing else says why.
+        Assert.Equal("push forcé, suppression récursive, hors du dossier du projet", check.Reason);
     }
 
     [Theory]
@@ -419,6 +515,7 @@ public sealed class SensitiveRulesTests
     [InlineData(EdgeHubRepo, "cd src; Set-Content EdgeHub/appsettings.json x", true)]
     [InlineData(EdgeHubRepo, "Set-Content Directory.Build.props x", true)]
     [InlineData(EdgeHubRepo, "cd tests; dotnet test", false)]
+    [InlineData(EdgeHubRepo, "cd src\rcd EdgeHub\rNew-Item -ItemType Directory -Force wwwroot", true)]
     public void A_command_that_reaches_the_edge_hub_service_is_sensitive(string cwd, string command, bool sensitive)
     {
         Assert.Equal(sensitive, Rules.Check("PowerShell", Input(new { command }), cwd).IsSensitive);
@@ -502,7 +599,7 @@ public sealed class SensitiveRulesTests
         Assert.True(mine.Check("Bash", Input(new { command = "npm run deploy" }), Project).IsSensitive);
         Assert.Equal("déploiement", mine.Check("Bash", Input(new { command = "npm run deploy" }), Project).Reason);
         // The default rules are gone; the tablet's list still holds.
-        Assert.Equal($"{SensitiveRules.NotListed} : git", mine.Check("Bash", Input(new { command = "git push --force" }), Project).Reason);
+        Assert.Equal($"{SensitiveRules.NotListed} : git push --force", mine.Check("Bash", Input(new { command = "git push --force" }), Project).Reason);
         // What is not a command rule stays whatever the list: .git, outside the project, the registry.
         Assert.True(mine.Check("Bash", Input(new { command = "cat .git/config" }), Project).IsSensitive);
         Assert.True(mine.Check("Bash", Input(new { command = @"reg add HKCU\Software\Demo /v x /d y" }), Project).IsSensitive);

@@ -298,7 +298,7 @@ public sealed class ClaudeHookEndpointTests(ClaudeHookEndpointTests.HookFactory 
         await using Screen tablet = await Screen.OpenAsync(factory);
         Task<HttpResponseMessage> hook = factory.CreateClient().SendAsync(Hook("/hooks/claude/permission", Permission("git push --force")), Ct);
         JsonElement card = await CardAsync(factory, "git push --force");
-        Assert.Equal((true, $"push forcé, {SensitiveRules.NotListed} : git"), (card.GetProperty("sensitive").GetBoolean(), card.GetProperty("reason").GetString()));
+        Assert.Equal((true, "push forcé"), (card.GetProperty("sensitive").GetBoolean(), card.GetProperty("reason").GetString()));
         string id = card.GetProperty("id").GetString()!;
 
         Assert.Equal(HttpStatusCode.Conflict, await AnswerAsync(id, "allow"));

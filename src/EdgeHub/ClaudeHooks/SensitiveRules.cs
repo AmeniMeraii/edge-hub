@@ -32,7 +32,7 @@ public sealed partial class SensitiveRules
     public const string Obscured = "commande encodée ou évaluée, illisible sur la tablette";
     public const string NoSandbox = "hors du bac à sable de Claude Code";
     public const string Hidden = "caractères invisibles";
-    public const string Unreadable = "à lire sur le PC";
+    public const string Unreadable = "signes que la tablette ne lit pas";
     public const string GitSettings = "change la configuration de git";
     public const string Alias = "définit un alias";
     public const string Settings = "change des réglages du système ou d'un service";
@@ -106,18 +106,30 @@ public sealed partial class SensitiveRules
     ];
 
     // The pieces of the tablet's list. A word is a name, a branch or a path, a drive letter at most before a colon: never an
-    // option (-f), a provider path (env:, alias:), a URL or an assignment (X=1). A ref never starts with + (forced) nor
-    // : (deleted). A remote is a name, never a URL.
-    private const string Word = @"(?:[A-Za-z]:)?[\w.@\\/][\w.@~\\/-]*";
-    private const string Quoted = @"(?:""[^""]*""|'[^']*')";
-    private const string Option = @"--?[a-zA-Z][\w-]*(?:[=:](?:[\w.@~\\/:,;=-]+|" + Quoted + "))?";
-    private const string Remote = @"[\w.][\w.-]*";
+    // option (-f), a response file (@x.rsp), a provider path (env:, alias:), a URL or an assignment (X=1). A quoted text
+    // holds no quote of the other kind and does not end with \, which Windows PowerShell 5.1 would pass on as more
+    // arguments. A ref never starts with + (forced) nor : (deleted). A remote is origin or upstream, never a folder.
+    private const string Word = @"(?:[A-Za-z]:)?[\w.\\/][\w.@~\\/-]*";
+    private const string Quoted = @"(?:""[^""]*(?<!\\)""|'[^'""]*')";
+    private const string Option = @"--?[a-zA-Z][\w-]*(?:[=:](?:[\w.@~\\/:,=-]+|" + Quoted + "))?";
+    private const string Remote = "(?:origin|upstream)";
     private const string Ref = @"[\w.@/][\w.@/-]*(?::[\w.@/][\w.@/-]*)?";
+    private const string Package = @"[\w.@/][\w.@/-]*";
     private const string Args = @"(?:\s+(?:" + Word + "|" + Quoted + "|" + Option + "|--))*";
+
+    /// <summary>After <c>--</c>, what goes to the project's own script or program.</summary>
+    private const string ScriptArgs = @"(?:\s+--(?:\s+(?:[\w.\\/][\w.\\/-]*|" + Quoted + @"|--?[a-zA-Z][\w-]*(?:=[\w.~/-]+)?))*)?";
+
+    /// <summary>
+    /// A word dotnet would run or load by itself (a single-file program, a project file of MSBuild's own, a response file,
+    /// a library): only the project's own .csproj or .sln are built.
+    /// </summary>
+    private const string DotnetWord = @"(?![^\s]*\.(?:cs|csx|vb|fs|fsx|proj|targets|props|rsp|dll|exe)(?:\s|$))(?:[A-Za-z]:)?[\w.\\/][\w.\\/-]*";
 
     /// <summary>
     /// The commands the tablet may allow, each a regular expression for a whole command of a chain (case ignored). The
-    /// rest is answered on the PC. A build, the tests or an install run the project's code, as they would on the PC.
+    /// rest is answered on the PC. A build, the tests or an install run the project's code, as they would on the PC; no
+    /// option may make them run a program the command itself names.
     /// </summary>
     public static IReadOnlyList<string> TabletDefaults { get; } =
     [
@@ -125,7 +137,8 @@ public sealed partial class SensitiveRules
         @"git\s+status(?:\s+(?:-s|-b|-sb|--short|--branch|--porcelain(?:=v[12])?|-u(?:no|normal|all)?))*",
         @"git\s+(?:diff|log|show)(?:\s+(?:" + Word + @"|-\d+|(?!--(?:output|ext-diff|textconv)\b)--?[a-zA-Z][\w-]*(?:=[\w.~/-]+)?|--))*",
         @"git\s+add(?:\s+(?:-A|--all|-u|--update|-N|--intent-to-add|--|" + Word + "))+",
-        @"git\s+commit(?:\s+(?:-a|--all|-q|--quiet|-s|--signoff|(?:-m|--message)\s+" + Quoted + "))+",
+        // A message is required: without one, git would wait for an editor.
+        @"git\s+commit(?=[^\n]*\s(?:-m|-am|--message)\s)(?:\s+(?:-a|--all|-q|--quiet|-s|--signoff|(?:-m|-am|--message)\s+" + Quoted + "))+",
         @"git\s+push(?:\s+(?:-u|--set-upstream|--follow-tags|--tags|--dry-run))*(?:\s+" + Remote + @"(?:\s+" + Ref + @")?)?(?:\s+(?:-u|--set-upstream|--follow-tags|--tags))*",
         @"git\s+(?:checkout\s+-b|switch\s+(?:-c|--create))\s+" + Ref + @"(?:\s+" + Ref + ")?",
         @"git\s+switch\s+" + Ref,
@@ -134,22 +147,35 @@ public sealed partial class SensitiveRules
         @"git\s+restore\s+--staged(?:\s+(?:--|" + Word + "))+",
         @"git\s+branch(?:\s+(?:-a|-v|-vv|-r|--all|--show-current|--list))*(?:\s+(?:(?-i:-d)\s+)?" + Ref + ")?",
         @"git\s+merge(?:\s+(?:--no-ff|--ff-only|--no-edit))*\s+" + Ref,
-        // .NET, npm and GitHub: building, testing and installing run the project's code, as on the PC.
-        @"dotnet\s+(?:build|test|restore|clean|run|format|pack)" + Args,
-        @"dotnet\s+(?:add|remove)(?:\s+" + Word + @")?\s+(?:package|reference)\s+" + Word + @"(?:\s+(?:-v|--version)\s+" + Word + ")?",
-        @"npm\s+(?:install|i|ci|test|t|start|uninstall|un|run|run-script)" + Args,
-        @"npx\s+(?:tsc|eslint|prettier|vitest|jest)" + Args,
+        @"git\s+rev-parse(?:\s+(?:--abbrev-ref|--short|--show-toplevel|--verify|" + Ref + "))+",
+        @"git\s+remote(?:\s+-v)?",
+        @"git\s+(?:rm|mv)(?:\s+(?:--cached|--|" + Word + "))+",
+        @"git\s+tag(?:\s+(?:-l|--list|" + Ref + "))?",
+        // .NET: options by their name, none that names a program, a logger, a package source or a response file.
+        @"dotnet\s+(?:build|test|restore|clean|run|format|pack)(?:\s+(?:" + DotnetWord + @"|-c\s+\w+|--configuration\s+\w+|-f\s+[\w.-]+|--framework\s+[\w.-]+|-v\s+\w+|--verbosity\s+\w+|--no-build|--no-restore|--nologo|--no-incremental|-warnaserror|--verify-no-changes|--filter\s+(?:" + Quoted + @"|[\w.~=-]+)|--logger\s+(?:""console;verbosity=\w+""|console|trx)|--project\s+[\w.\\/-]+|-p:Configuration=\w+|--collect:""XPlat Code Coverage""))*" + ScriptArgs,
+        @"dotnet\s+(?:add|remove)(?:\s+" + Word + @")?\s+(?:package|reference)\s+" + Word + @"(?:\s+(?:-v|--version)\s+[\w.-]+)?",
+        @"dotnet\s+(?:--version|--info|--list-sdks|--list-runtimes)",
+        @"dotnet\s+sln(?:\s+[\w.\\/-]+)?\s+(?:add|remove|list)(?:\s+[\w.\\/-]+)*",
+        @"dotnet\s+list(?:\s+[\w.\\/-]+)?\s+(?:package|reference)(?:\s+--(?:outdated|vulnerable|deprecated|include-transitive))*",
+        // npm: never global, never another registry nor a folder or an address as a package.
+        @"npm\s+(?:install|i|ci|test|t|start|uninstall|un|run|run-script)(?:\s+(?:" + Package + "|--save-dev|-D|--save-exact|-E|--no-save|--legacy-peer-deps|--silent|--if-present))*" + ScriptArgs,
+        @"npm\s+(?:ls|list|outdated)(?:\s+--depth=\d+)?",
+        // npx: each tool with the options that load no module and no configuration.
+        @"npx\s+(?:tsc(?:\s+(?:--noEmit|-b|--build|-p\s+[\w.\\/-]+|--project\s+[\w.\\/-]+|--pretty|[\w.\\/][\w.\\/-]*))*|eslint(?:\s+(?:--fix|--max-warnings\s+\d+|[\w.\\/][\w.\\/-]*))*|prettier(?:\s+(?:--write|--check|-w|-l|--list-different|[\w.\\/][\w.\\/-]*))*|vitest(?:\s+(?:run|watch|--run|--coverage|[\w.\\/][\w.\\/-]*))*|jest(?:\s+(?:--ci|--coverage|--runInBand|[\w.\\/][\w.\\/-]*))*|playwright\s+test(?:\s+(?:--headed|--project=[\w-]+|[\w.\\/][\w.\\/-]*))*)",
         @"gh\s+pr\s+(?:create|view|status|checks|list)" + Args,
-        // Folders, and what only reads.
+        @"gh\s+(?:run|issue)\s+(?:list|view)(?:\s+(?:\d+|--limit\s+\d+|--log-failed|--web))*",
+        // Folders, and what only reads or shows.
         @"(?:mkdir|md)(?:\s+-p)?(?:\s+" + Word + ")+",
-        @"New-Item(?:\s+(?:-ItemType\s+Directory|-Force|-Path\s+" + Word + "|" + Word + "))+",
+        @"New-Item(?=(?:\s+\S+)*?\s+-ItemType\s+Directory\b)(?:\s+(?:-ItemType\s+Directory|-Force|-Path\s+" + Word + "|" + Word + "))+",
         @"(?:cd|chdir|Set-Location|sl|Push-Location|pushd)\s+" + Word,
         @"(?:pwd|Get-Location)",
         @"(?:ls|dir|Get-ChildItem|gci|cat|type|Get-Content|gc)(?:\s+(?:-[a-zA-Z]+(?:\s+\d+)?|" + Word + "))*",
+        @"Test-Path(?:\s+(?:-Path\s+|-LiteralPath\s+)?" + Word + @")(?:\s+-PathType\s+(?:Leaf|Container))?",
         @"(?:grep|Select-String|sls|findstr)(?:\s+(?:-[a-zA-Z]+|--[a-z][\w-]*(?:=[\w.,-]+)?|" + Quoted + "|" + Word + "))*",
+        @"(?:echo|Write-Output)(?:\s+(?:" + Quoted + @"|[\w.\\/][\w.@~\\/-]*))*",
         @"(?:tail|head)(?:\s+-n)?(?:\s+-?\d+)?",
-        @"Select-Object(?:\s+-(?:First|Last|Skip)\s+\d+)+",
-        @"(?:Out-String|Out-Null|sort|uniq|wc(?:\s+-[lwc])?|Measure-Object(?:\s+-Line)?)",
+        @"Select-Object(?:\s+(?:-(?:First|Last|Skip)\s+\d+|-ExpandProperty\s+\w+|-Property\s+[\w,]+))+",
+        @"(?:Out-String|Out-Null|ConvertFrom-Json|sort|uniq|wc(?:\s+-[lwc])?|Measure-Object(?:\s+-Line)?)",
     ];
 
     private readonly (Regex Pattern, string Reason)[] _rules;
@@ -160,12 +186,12 @@ public sealed partial class SensitiveRules
     /// <param name="rules">The command rules: <see cref="Defaults"/>, or those of the settings.</param>
     /// <param name="serviceFolder">The Edge Hub service's own folder: no request may change it from the tablet.</param>
     /// <param name="userProfile">The user's profile; by default the current user's.</param>
-    /// <param name="tabletCommands">The commands the tablet may allow: <see cref="TabletDefaults"/>, or those of the settings.</param>
+    /// <param name="tabletCommands">Commands the tablet may allow besides <see cref="TabletDefaults"/>: those of the settings.</param>
     public SensitiveRules(IEnumerable<SensitiveRule> rules, string? serviceFolder = null, string? userProfile = null, IEnumerable<string>? tabletCommands = null)
     {
         ArgumentNullException.ThrowIfNull(rules);
-        _listed = (tabletCommands ?? TabletDefaults)
-            .Select(pattern => new Regex($@"\A(?:{pattern})\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, MatchTimeout))
+        _listed = TabletDefaults.Concat(tabletCommands ?? [])
+            .Select(pattern => new Regex(Whole(pattern), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, MatchTimeout))
             .ToArray();
         _rules = rules
             .Select(rule => (new Regex(rule.Pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, MatchTimeout), rule.Reason))
@@ -174,6 +200,13 @@ public sealed partial class SensitiveRules
         string profile = userProfile ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         _profile = string.IsNullOrWhiteSpace(profile) ? null : ProjectPaths.Full(profile, profile);
     }
+
+    /// <summary>A command of the tablet's list read whole, as the service compiles it, or its error in French, or null.</summary>
+    public static string? TabletCommandError(string? pattern) =>
+        string.IsNullOrWhiteSpace(pattern) ? "le motif est vide" : PatternError(Whole(pattern));
+
+    /// <summary>A pattern of the tablet's list, matched against a whole command.</summary>
+    private static string Whole(string pattern) => $@"\A(?:{pattern})\z";
 
     /// <summary>The pattern's error in French, or null when it is a valid regular expression.</summary>
     public static string? PatternError(string? pattern)
@@ -318,11 +351,18 @@ public sealed partial class SensitiveRules
             reasons.Add(Hidden);
         }
 
+        // A carriage return alone shows as nothing, and ends a statement in PowerShell.
+        bool loneReturn = LoneCarriageReturn().IsMatch(command);
+
         // A commit message written as Claude Code writes it runs nothing: the rest of the command is judged without it.
-        command = LiteralMessages(command);
+        command = LiteralMessages(command, powerShell);
         if (SignsToRead(command, powerShell) is { } signs)
         {
-            reasons.Add($"{Unreadable} : {signs}");
+            reasons.Add($"{Unreadable} : {signs}{(loneReturn ? " CR" : "")}");
+        }
+        else if (loneReturn)
+        {
+            reasons.Add($"{Unreadable} : CR");
         }
 
         string plain = Plain(command);
@@ -374,7 +414,7 @@ public sealed partial class SensitiveRules
 
         foreach (Match folder in ProtectedWord().Matches(plain))
         {
-            reasons.Add(InFolder(folder.Groups["name"].Value));
+            reasons.Add(InFolder("." + folder.Groups["name"].Value));
         }
 
         if (ShortNameWord().IsMatch(plain))
@@ -424,44 +464,58 @@ public sealed partial class SensitiveRules
                 {
                     CheckPath(candidate, project, reasons);
                 }
-                else if (_service is not null && !candidate.Contains("://", StringComparison.Ordinal)
-                    && folders.Any(folder => ProjectPaths.Full(candidate, folder) is { } full
-                        && ((candidate.IndexOfAny(['/', '\\']) >= 0 && ProjectPaths.IsInside(full, _service)) || IsBuildFileOfTheService(full))))
+                else if (!candidate.Contains("://", StringComparison.Ordinal))
                 {
-                    // A relative path that reaches the service (src/EdgeHub/appsettings.json), or a file it is built with.
-                    reasons.Add(Service);
+                    foreach (string folder in folders)
+                    {
+                        if (ProjectPaths.Full(candidate, folder) is not { } full)
+                        {
+                            continue;
+                        }
+
+                        if (_service is not null && ((candidate.IndexOfAny(['/', '\\']) >= 0 && ProjectPaths.IsInside(full, _service)) || IsBuildFileOfTheService(full)))
+                        {
+                            // A relative path that reaches the service (src/EdgeHub/appsettings.json), or a file it is built with.
+                            reasons.Add(Service);
+                        }
+
+                        if (ProjectPaths.IsInside(full, project))
+                        {
+                            // A protected folder or file named from here (> .mcp.json, .githooks/pre-commit), or a short name
+                            // with an extension (DIRECT~1.PRO). HEAD~1 is a commit, not a short name.
+                            CheckSegments(full, reasons, bareShortNames: false);
+                        }
+                    }
                 }
             }
         }
 
-        if (Unlisted(command) is { } first)
+        // « hors de la liste » only when nothing else says why the card is red.
+        if (reasons.Count == 0 && Unlisted(command) is { } refused)
         {
-            reasons.Add($"{NotListed} : {first}");
+            reasons.Add($"{NotListed} : {refused}");
         }
     }
 
     /// <summary>
-    /// The command with Claude Code's literal messages as a plain <c>"…"</c>: a Bash heredoc whose end word is quoted
-    /// (<c>"$(cat &lt;&lt;'EOF' … EOF)"</c>) and a PowerShell literal here-string (<c>@'…'@</c>). Neither expands nor runs
-    /// anything. They are only taken outside quotes, where the shell reads them so, and only whole: a message whose end
-    /// line comes early is not one.
+    /// The command with Claude Code's literal messages as a plain <c>"…"</c>: in Bash a heredoc whose end word is quoted
+    /// (<c>"$(cat &lt;&lt;'EOF' … EOF)"</c>), in PowerShell a literal here-string (<c>@'…'@</c>). Neither expands nor runs
+    /// anything. They are only taken as the message of <c>git commit</c>, <c>git stash push</c> or <c>gh pr create</c>,
+    /// outside quotes, where the shell reads them so, and only whole: a message whose end line comes early is not one.
     /// </summary>
-    private static string LiteralMessages(string command)
+    private static string LiteralMessages(string command, bool powerShell)
     {
         var read = new System.Text.StringBuilder(command.Length);
+        int segmentStart = 0;
         char quote = '\0';
         for (int i = 0; i < command.Length; i++)
         {
             char c = command[i];
             if (quote == '\0')
             {
-                Match literal = HeredocMessage().Match(command, i);
-                if (!literal.Success)
-                {
-                    literal = HereString().Match(command, i);
-                }
-
-                if (literal.Success)
+                if ((powerShell ? c == '@' : c == '"')
+                    && LiteralAt(command, i, powerShell) is { } literal
+                    && MessageFlag().IsMatch(read.ToString(segmentStart, read.Length - segmentStart)))
                 {
                     read.Append("\"…\"");
                     i += literal.Length - 1;
@@ -471,6 +525,10 @@ public sealed partial class SensitiveRules
                 if (c is '"' or '\'')
                 {
                     quote = c;
+                }
+                else if (c is ';' or '|' or '&' or '\n' or '\r')
+                {
+                    segmentStart = read.Length + 1;
                 }
             }
             else if (c == quote)
@@ -484,7 +542,21 @@ public sealed partial class SensitiveRules
         return read.ToString();
     }
 
-    /// <summary>The first word of the first command of the chain the tablet's list does not hold, or null.</summary>
+    /// <summary>The literal message of the shell that starts here, or null; one too long to tell is none.</summary>
+    private static Match? LiteralAt(string command, int at, bool powerShell)
+    {
+        try
+        {
+            Match literal = (powerShell ? HereString() : HeredocMessage()).Match(command, at);
+            return literal.Success ? literal : null;
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The first command of the chain the tablet's list does not hold, cut at 40 characters, or null.</summary>
     private string? Unlisted(string command)
     {
         foreach (string part in Segments(command))
@@ -512,8 +584,7 @@ public sealed partial class SensitiveRules
 
             if (!listed)
             {
-                string first = segment.Split([' ', '\t'], 2)[0];
-                return first.Length > 40 ? first[..40] + "…" : first;
+                return segment.Length > 40 ? segment[..40] + "…" : segment;
             }
         }
 
@@ -612,7 +683,7 @@ public sealed partial class SensitiveRules
     }
 
     /// <summary>A protected folder or a short name anywhere in the path. Windows ignores a final dot and reads a stream (<c>::$…</c>) as its file.</summary>
-    private static void CheckSegments(string fullPath, List<string> reasons)
+    private static void CheckSegments(string fullPath, List<string> reasons, bool bareShortNames = true)
     {
         foreach (string part in fullPath.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Skip(1))
         {
@@ -625,7 +696,7 @@ public sealed partial class SensitiveRules
             {
                 reasons.Add($"touche à {segment.ToLowerInvariant()}, qui lance du code plus tard");
             }
-            else if (ShortNameSegment().IsMatch(segment))
+            else if (ShortNameWithExtension().IsMatch(segment) || (bareShortNames && ShortNameSegment().IsMatch(segment)))
             {
                 reasons.Add(ShortName);
             }
@@ -696,7 +767,8 @@ public sealed partial class SensitiveRules
         }
 
         // C:\x, C:x (the current folder of drive C), \\server\share and //server/share, ..\x, \x (the root of the drive).
-        if (DriveWord().IsMatch(word) || word.StartsWith('\\') || UncSlashes().IsMatch(word) || UpFolder().IsMatch(word))
+        // / and /. alone: the root of the drive.
+        if (word is "/" or "/." || DriveWord().IsMatch(word) || word.StartsWith('\\') || UncSlashes().IsMatch(word) || UpFolder().IsMatch(word))
         {
             return word;
         }
@@ -755,10 +827,10 @@ public sealed partial class SensitiveRules
     [GeneratedRegex(@"\\\r?\n|`\r?\n")]
     private static partial Regex LineContinuation();
 
-    [GeneratedRegex(@"(?<![\w.-])\.(?<name>git|claude|vscode|husky)\.*(?![\w-])", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?<![\w.-])\.(?<name>git|claude|vscode|husky|githooks)\.*(?![\w-])", RegexOptions.IgnoreCase)]
     private static partial Regex ProtectedWord();
 
-    [GeneratedRegex(@"\b(?:git|claude|vscode|husky)~\d+\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\b(?:git|claude|vscode|husky|githooks)~\d+\b", RegexOptions.IgnoreCase)]
     private static partial Regex ShortNameWord();
 
     [GeneratedRegex(@"~\d+$")]
@@ -795,19 +867,31 @@ public sealed partial class SensitiveRules
     private static partial Regex UncSlashes();
 
     /// <summary>Claude Code's commit message in Bash, from here: its end line is the first line that is exactly EOF.</summary>
-    [GeneratedRegex(@"\G""\$\(cat <<'EOF'(?=\r?\n)(?:(?!\r?\nEOF(?:\r?\n|\z))[\s\S])*\r?\nEOF\r?\n[ \t]*\)""")]
+    [GeneratedRegex(@"\G""\$\(cat <<'EOF'(?=\r?\n)(?:(?!\r?\nEOF(?:\r?\n|\z))[\s\S])*\r?\nEOF\r?\n[ \t]*\)""", RegexOptions.None, 200)]
     private static partial Regex HeredocMessage();
 
     /// <summary>A PowerShell literal here-string, from here: it ends at the first line that starts with '@.</summary>
-    [GeneratedRegex(@"\G@'[ \t]*(?=\r?\n)(?:(?!\r?\n[ \t]*'@)[\s\S])*\r?\n'@")]
+    [GeneratedRegex(@"\G@'[ \t]*(?=\r?\n)(?:(?!\r?\n[ \t]*'@)[\s\S])*\r?\n'@", RegexOptions.None, 200)]
     private static partial Regex HereString();
+
+    /// <summary>What comes before a literal message: a commit's, a stash's or a pull request's message option.</summary>
+    [GeneratedRegex(@"\A\s*(?:git\s+(?:commit|stash\s+push)\b[^\n]*\s(?:-m|-am|--message)|gh\s+pr\s+create\b[^\n]*\s(?:-t|--title|-b|--body))\s+\z", RegexOptions.IgnoreCase)]
+    private static partial Regex MessageFlag();
+
+    /// <summary>A carriage return that no line feed follows.</summary>
+    [GeneratedRegex(@"\r(?!\n)")]
+    private static partial Regex LoneCarriageReturn();
+
+    /// <summary>A short name with an extension, such as DIRECT~1.PRO for Directory.Build.props.</summary>
+    [GeneratedRegex(@"~\d+\.[^.]+$")]
+    private static partial Regex ShortNameWithExtension();
 
     /// <summary>A redirection that ends a command: 2&gt;&amp;1, to /dev/null, or to a file whose path the rules judge.</summary>
     [GeneratedRegex(@"\s*(?:\d?>>?\s*(?:&\d|/dev/null|[\w.@\\/-]+)|&>\s*/dev/null)\z")]
     private static partial Regex Redirection();
 
     /// <summary>A change of folder at the start of a command, and its target if any.</summary>
-    [GeneratedRegex(@"(?:^|[;&|(\n{])\s*(?:cd|chdir|pushd|sl|set-location|push-location)(?=\s|$|[;&|)])(?:[ \t]+(?<target>[^\s;&|)]+))?", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?:^|[;&|(\n\r{])\s*(?:cd|chdir|pushd|sl|set-location|push-location)(?=\s|$|[;&|)])(?:[ \t]+(?<target>[^\s;&|)]+))?", RegexOptions.IgnoreCase)]
     private static partial Regex ChangeFolder();
 
     [GeneratedRegex(@"\b(?:GetFolderPath|GetTempPath|ExpandEnvironmentVariables)\b", RegexOptions.IgnoreCase)]
