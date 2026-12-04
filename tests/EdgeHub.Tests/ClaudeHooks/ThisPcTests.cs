@@ -89,6 +89,26 @@ public sealed class ThisPcTests
     }
 
     [Fact]
+    public void A_hook_is_only_taken_from_the_pc_itself_when_its_addresses_cannot_be_read()
+    {
+        // Refusing Allow is the safe side of not knowing; accepting a hook is not.
+        Assert.False(ThisPc.IsSurelyTheCaller(IPAddress.Parse("192.168.1.42"), local: Lan, own: null));
+        Assert.True(ThisPc.IsSurelyTheCaller(IPAddress.Parse("127.0.0.1"), local: Lan, own: null));
+        Assert.True(ThisPc.IsSurelyTheCaller(Lan, local: Lan, own: null));
+        Assert.True(ThisPc.IsSurelyTheCaller(Lan, local: IPAddress.Parse("127.0.0.1"), own: Own));
+    }
+
+    [Fact]
+    public void A_link_local_address_of_a_virtual_adapter_does_not_make_every_link_local_device_the_pc()
+    {
+        // Every adapter has an fe80::/64 address: the PC's own are among its addresses already.
+        VirtualNetwork[] virtualNetworks = [new(IPAddress.Parse("fe80::9:8:7:6"), 64), new(IPAddress.Parse("172.28.144.1"), 20)];
+
+        Assert.False(ThisPc.IsTheCaller(IPAddress.Parse("fe80::1234:5678:9abc:def0"), local: Lan, Own, virtualNetworks));
+        Assert.True(ThisPc.IsTheCaller(IPAddress.Parse("172.28.144.7"), local: Lan, Own, virtualNetworks));
+    }
+
+    [Fact]
     public void Knows_the_pcs_own_addresses()
     {
         IReadOnlyList<IPAddress>? own = ThisPc.OwnAddresses();

@@ -72,7 +72,28 @@ public static partial class ThisPc
         return IPAddress.IsLoopback(caller)
             || (local is not null && Plain(local).Equals(caller))
             || own.Select(Plain).Contains(caller)
-            || (virtualNetworks ?? []).Any(network => network.Contains(caller));
+            // A link-local network (fe80::/64) is on every adapter, the home network's too: the PC's own link-local
+            // addresses are among its addresses already.
+            || (virtualNetworks ?? []).Any(network => !network.Address.IsIPv6LinkLocal && network.Contains(caller));
+    }
+
+    /// <summary>Whether a hook surely comes from the PC: when its addresses cannot be read, only from itself.</summary>
+    public static bool IsSurelyTheCaller(ConnectionInfo connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        return IsSurelyTheCaller(connection.RemoteIpAddress, connection.LocalIpAddress, OwnAddresses(), VirtualNetworks());
+    }
+
+    /// <inheritdoc cref="IsTheCaller(IPAddress?, IPAddress?, IEnumerable{IPAddress}?, IEnumerable{VirtualNetwork}?)"/>
+    public static bool IsSurelyTheCaller(IPAddress? remote, IPAddress? local, IEnumerable<IPAddress>? own, IEnumerable<VirtualNetwork>? virtualNetworks = null)
+    {
+        if (remote is not null && own is null)
+        {
+            IPAddress caller = Plain(remote);
+            return IPAddress.IsLoopback(caller) || (local is not null && Plain(local).Equals(caller));
+        }
+
+        return IsTheCaller(remote, local, own, virtualNetworks);
     }
 
     /// <summary>The addresses of every network adapter of the PC, read again at each call (the Wi-Fi can change), or null.</summary>

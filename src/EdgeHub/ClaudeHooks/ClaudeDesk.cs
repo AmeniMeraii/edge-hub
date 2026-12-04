@@ -106,21 +106,31 @@ public sealed class ClaudeDesk(TimeProvider time, DecisionLog decisions)
     /// Shows the request on the tablet and waits for its answer: the verdict, or null when nobody answered within
     /// <paramref name="wait"/> or when <paramref name="cancellationToken"/> says Claude Code stopped waiting.
     /// </summary>
-    public async Task<Verdict?> AskAsync(PermissionRequestInfo request, TimeSpan wait, CancellationToken cancellationToken)
+    /// <param name="request">The card to show.</param>
+    /// <param name="wait">How long the tablet has to answer.</param>
+    /// <param name="cancellationToken">Claude Code stopped waiting, the service stops, or the tablet left.</param>
+    /// <param name="whenFull">Called when <see cref="MaxPending"/> requests wait already: this one is not shown.</param>
+    public async Task<Verdict?> AskAsync(PermissionRequestInfo request, TimeSpan wait, CancellationToken cancellationToken, Action? whenFull = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         DateTimeOffset now = time.GetUtcNow();
         var waiting = new Waiting(
             new PermissionCard(NewId(), request.Session, request.Tool, request.Kind, request.Summary, request.Description, request.Folder, request.Sensitive, request.Reason, now, now + wait),
             request.SessionId);
+        bool full;
         lock (_gate)
         {
-            if (_pending.Count >= MaxPending)
+            full = _pending.Count >= MaxPending;
+            if (!full)
             {
-                return null;
+                _pending.Add(waiting);
             }
+        }
 
-            _pending.Add(waiting);
+        if (full)
+        {
+            whenFull?.Invoke();
+            return null;
         }
 
         OnChanged();

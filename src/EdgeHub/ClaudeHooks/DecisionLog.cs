@@ -51,8 +51,27 @@ public sealed partial class DecisionLog(string? folder, TimeProvider time, ILogg
         _ => "renvoyé au PC depuis la tablette",
     };
 
-    /// <summary>A command of several lines stays on one line of the log.</summary>
-    private static string OneLine(string text) => text.ReplaceLineEndings(" ⏎ ").Replace('\t', ' ');
+    /// <summary>
+    /// A command of several lines stays on one line of the log, and any other control or format character is written as
+    /// its code: an escape sequence must not rewrite earlier lines when the log is shown in a terminal.
+    /// </summary>
+    private static string OneLine(string text)
+    {
+        var line = new StringBuilder(text.Length);
+        foreach (char c in text.ReplaceLineEndings(" ⏎ ").Replace('\t', ' '))
+        {
+            if (char.IsControl(c) || CharUnicodeInfo.GetUnicodeCategory(c) == UnicodeCategory.Format)
+            {
+                line.Append(CultureInfo.InvariantCulture, $"\\u{(int)c:x4}");
+            }
+            else
+            {
+                line.Append(c);
+            }
+        }
+
+        return line.ToString();
+    }
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Écriture impossible dans decisions.log ({Error})")]
     private static partial void LogNotWritten(ILogger logger, string error);

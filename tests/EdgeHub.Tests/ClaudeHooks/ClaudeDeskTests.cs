@@ -13,6 +13,11 @@ public sealed class ClaudeDeskTests : IDisposable
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
+    /// <summary>Bounded: an answer that never comes fails the test instead of hanging it (and the mutation script).</summary>
+    private static Task<T> Soon<T>(Task<T> task) => task.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+
+    private static Task Soon(Task task) => task.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+
     private ClaudeDesk Desk() => new(_time, new DecisionLog(_folder.FullName, _time));
 
     private static PermissionRequestInfo Request(string summary = "git push origin main", bool sensitive = false) =>
@@ -33,7 +38,7 @@ public sealed class ClaudeDeskTests : IDisposable
         Assert.Equal(Now + Wait, card.ExpiresAt);
         Assert.Equal(AnswerResult.Done, desk.Answer(card.Id, Verdict.Allow));
 
-        Assert.Equal(Verdict.Allow, await asked);
+        Assert.Equal(Verdict.Allow, await Soon(asked));
         Assert.Empty(desk.Snapshot().Pending);
     }
 
@@ -47,7 +52,7 @@ public sealed class ClaudeDeskTests : IDisposable
 
         desk.Answer(Assert.Single(desk.Snapshot().Pending).Id, verdict);
 
-        Assert.Equal(verdict, await asked);
+        Assert.Equal(verdict, await Soon(asked));
     }
 
     [Fact]
@@ -61,7 +66,7 @@ public sealed class ClaudeDeskTests : IDisposable
         Assert.False(asked.IsCompleted);
 
         Assert.Equal(AnswerResult.Done, desk.Answer(id, Verdict.OnPc));
-        Assert.Equal(Verdict.OnPc, await asked);
+        Assert.Equal(Verdict.OnPc, await Soon(asked));
     }
 
     [Fact]
@@ -72,7 +77,7 @@ public sealed class ClaudeDeskTests : IDisposable
 
         _time.Advance(Wait);
 
-        Assert.Null(await asked);
+        Assert.Null(await Soon(asked));
         Assert.Empty(desk.Snapshot().Pending);
     }
 
@@ -86,7 +91,7 @@ public sealed class ClaudeDeskTests : IDisposable
 
         await aborted.CancelAsync();
 
-        Assert.Null(await asked);
+        Assert.Null(await Soon(asked));
         Assert.Empty(desk.Snapshot().Pending);
     }
 
@@ -105,7 +110,7 @@ public sealed class ClaudeDeskTests : IDisposable
         Assert.Equal(AnswerResult.Done, desk.Answer(pending[0].Id, Verdict.Deny));
         Assert.Equal(AnswerResult.Unknown, desk.Answer(pending[0].Id, Verdict.Allow));
         Assert.Equal(AnswerResult.Unknown, desk.Answer("no-such-card", Verdict.Allow));
-        Assert.Equal(Verdict.Deny, await first);
+        Assert.Equal(Verdict.Deny, await Soon(first));
         Assert.False(second.IsCompleted);
     }
 
@@ -115,7 +120,7 @@ public sealed class ClaudeDeskTests : IDisposable
         ClaudeDesk desk = Desk();
         Task<Verdict?> asked = desk.AskAsync(Request(), Wait, Ct);
         desk.Answer(Assert.Single(desk.Snapshot().Pending).Id, Verdict.Allow);
-        await asked;
+        await Soon(asked);
 
         string line = Assert.Single(await File.ReadAllLinesAsync(DecisionsLog, Ct));
         Assert.Contains("autorisé depuis la tablette", line, StringComparison.Ordinal);
@@ -129,7 +134,7 @@ public sealed class ClaudeDeskTests : IDisposable
         ClaudeDesk desk = Desk();
         Task<Verdict?> asked = desk.AskAsync(Request("git add .\ngit commit -m wip"), Wait, Ct);
         desk.Answer(Assert.Single(desk.Snapshot().Pending).Id, Verdict.Deny);
-        await asked;
+        await Soon(asked);
 
         string line = Assert.Single(await File.ReadAllLinesAsync(DecisionsLog, Ct));
         Assert.Contains("refusé depuis la tablette", line, StringComparison.Ordinal);
@@ -143,7 +148,7 @@ public sealed class ClaudeDeskTests : IDisposable
         Task<Verdict?> asked = desk.AskAsync(Request(), Wait, Ct);
         desk.Answer(Assert.Single(desk.Snapshot().Pending).Id, Verdict.Allow);
 
-        Assert.Equal(Verdict.Allow, await asked);
+        Assert.Equal(Verdict.Allow, await Soon(asked));
         Assert.Empty(_folder.EnumerateFiles());
     }
 
@@ -158,7 +163,7 @@ public sealed class ClaudeDeskTests : IDisposable
         Assert.False(desk.IsAsking(null));
 
         _time.Advance(Wait);
-        await asked;
+        await Soon(asked);
         Assert.False(desk.IsAsking("session-a"));
     }
 
@@ -172,7 +177,7 @@ public sealed class ClaudeDeskTests : IDisposable
         Task<Verdict?> asked = desk.AskAsync(Request(), Wait, Ct);
         Assert.Equal(1, changes);
         desk.Answer(Assert.Single(desk.Snapshot().Pending).Id, Verdict.Allow);
-        await asked;
+        await Soon(asked);
         Assert.Equal(2, changes);
 
         desk.Notify(NoticeKind.Done, "DEMO-101");
@@ -185,7 +190,7 @@ public sealed class ClaudeDeskTests : IDisposable
         ClaudeDesk desk = Desk();
         Task<Verdict?> asked = desk.AskAsync(Request(), Wait, Ct);
         _time.Advance(Wait);
-        await asked;
+        await Soon(asked);
 
         Assert.False(File.Exists(DecisionsLog));
     }
@@ -202,7 +207,7 @@ public sealed class ClaudeDeskTests : IDisposable
         Assert.Null(await oneMore);
         Assert.Equal(ClaudeDesk.MaxPending, desk.Snapshot().Pending.Count);
         _time.Advance(Wait);
-        await Task.WhenAll(waiting);
+        await Soon(Task.WhenAll(waiting));
     }
 
     [Fact]
@@ -217,6 +222,49 @@ public sealed class ClaudeDeskTests : IDisposable
         new DecisionLog(_folder.FullName, _time).Record(Card(), Verdict.Allow, delivered: false);
 
         Assert.Contains("autorisé depuis la tablette (Claude Code n'attendait plus)", Assert.Single(File.ReadAllLines(DecisionsLog)), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_decision_handed_back_is_logged_as_delivered()
+    {
+        ClaudeDesk desk = Desk();
+        Task<Verdict?> asked = desk.AskAsync(Request(), Wait, Ct);
+        desk.Answer(Assert.Single(desk.Snapshot().Pending).Id, Verdict.Allow);
+        await Soon(asked);
+
+        Assert.DoesNotContain("n'attendait plus", Assert.Single(File.ReadAllLines(DecisionsLog)), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task An_answer_that_comes_as_claude_code_stops_waiting_says_so()
+    {
+        ClaudeDesk desk = Desk();
+        using var claudeCode = new CancellationTokenSource();
+        // Claude Code stops waiting just as the tablet answers.
+        desk.Changed += (_, _) =>
+        {
+            if (desk.Snapshot().Pending.Count == 0)
+            {
+                claudeCode.Cancel();
+            }
+        };
+        Task<Verdict?> asked = desk.AskAsync(Request(), Wait, claudeCode.Token);
+        desk.Answer(Assert.Single(desk.Snapshot().Pending).Id, Verdict.Allow);
+
+        Assert.Equal(Verdict.Allow, await Soon(asked));
+        Assert.Contains("autorisé depuis la tablette (Claude Code n'attendait plus)", Assert.Single(File.ReadAllLines(DecisionsLog)), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_log_keeps_no_control_character_of_a_command()
+    {
+        // An escape sequence would erase or rewrite earlier lines when the log is shown in a terminal.
+        PermissionCard card = Card() with { Summary = "git status" + (char)0x1B + "[1A" + (char)0x1B + "[2K · refusé" + (char)0x07 + (char)0x202E };
+
+        new DecisionLog(_folder.FullName, _time).Record(card, Verdict.Deny);
+
+        string line = Assert.Single(File.ReadAllLines(DecisionsLog));
+        Assert.DoesNotContain(line, c => char.IsControl(c) || c == (char)0x202E);
     }
 
     [Fact]

@@ -806,7 +806,7 @@ body.pc-off:not([data-page="1"]) .cc-notice { top: 44px; }
   // Une tâche venue de Claude Code part quand l'écran n'a plus vu sa session active depuis 10 minutes, que le PC
   // réponde ou non (PC en veille le soir) : sinon elle resterait la nuit, avec ses rappels de pause.
   function expireClaudeTask() {
-    if (cur && cur.claude && Date.now() - (cur.seen || cur.start) > 10 * 60 * 1000) { cur = null; store.set("now", null); renderNow(); }
+    if (cur && cur.claude && Date.now() - (cur.seen || cur.start) > 10 * 60 * 1000) { cur = null; remindAlertUntil = 0; store.set("now", null); renderNow(); }
   }
   // Le rappel de pause met la mascotte en alerte deux minutes, pas tant que dure la tâche.
   let remindAlertUntil = 0;
@@ -822,7 +822,8 @@ body.pc-off:not([data-page="1"]) .cc-notice { top: 44px; }
     // Le rappel ne sonne, et ne compte, qu'aux heures de travail en semaine : pas pour une tâche laissée le soir.
     // Hors des heures de travail, le compte repart : pas de rappel dès la première minute du matin pour une tâche
     // laissée la veille.
-    if (v && !workingNow(new Date())) {
+    // Pendant une pause en cours non plus : le rappel inviterait à une pause déjà prise.
+    if (v && (!workingNow(new Date()) || (isBreak && endAt))) {
       cur.lastNudge = Date.now();
       if (Date.now() - (cur.savedAt || 0) > 60000) { cur.savedAt = Date.now(); store.set("now", cur); }
     }

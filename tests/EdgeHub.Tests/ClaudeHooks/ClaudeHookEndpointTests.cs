@@ -254,7 +254,7 @@ public sealed class ClaudeHookEndpointTests(ClaudeHookEndpointTests.HookFactory 
             card.GetProperty("sensitive").GetBoolean()));
         Assert.Equal(HttpStatusCode.NoContent, await AnswerAsync(card.GetProperty("id").GetString()!, "allow"));
 
-        using HttpResponseMessage response = await hook;
+        using HttpResponseMessage response = await hook.WaitAsync(TimeSpan.FromSeconds(20), Ct);
         Assert.Equal("application/json", response.Content.Headers.ContentType?.MediaType);
         JsonElement output = JsonDocument.Parse(await response.Content.ReadAsStringAsync(Ct)).RootElement.GetProperty("hookSpecificOutput");
         Assert.Equal("PermissionRequest", output.GetProperty("hookEventName").GetString());
@@ -271,7 +271,7 @@ public sealed class ClaudeHookEndpointTests(ClaudeHookEndpointTests.HookFactory 
 
         Assert.Equal(HttpStatusCode.NoContent, await AnswerAsync((await CardAsync(factory, "mkdir refused")).GetProperty("id").GetString()!, "deny"));
 
-        using HttpResponseMessage response = await hook;
+        using HttpResponseMessage response = await hook.WaitAsync(TimeSpan.FromSeconds(20), Ct);
         JsonElement decision = JsonDocument.Parse(await response.Content.ReadAsStringAsync(Ct)).RootElement.GetProperty("hookSpecificOutput").GetProperty("decision");
         Assert.Equal(("deny", "Refusé depuis la tablette"), (decision.GetProperty("behavior").GetString(), decision.GetProperty("message").GetString()));
     }
@@ -397,6 +397,51 @@ public sealed class ClaudeHookEndpointTests(ClaudeHookEndpointTests.HookFactory 
         Assert.Equal("", await EmptyAnswerAsync(hook));
         Assert.InRange(advanced, ClaudeHookEndpoints.NoScreenGrace, ClaudeHookEndpoints.NoScreenGrace + TimeSpan.FromSeconds(3));
         Assert.Contains((await DeskAsync(server)).GetProperty("notices").EnumerateArray(), n => (n.GetProperty("session").GetString(), n.GetProperty("kind").GetString()) == ("asleep-demo", "NeedsYou"));
+    }
+
+    [Fact]
+    public async Task The_service_log_says_when_too_many_requests_wait()
+    {
+        await using var server = new ManualClockFactory();
+        await using Screen tablet = await Screen.OpenAsync(server);
+        List<Task<HttpResponseMessage>> waiting = Enumerable.Range(0, ClaudeDesk.MaxPending)
+            .Select(i => server.CreateClient().SendAsync(Hook("/hooks/claude/permission", Permission($"mkdir full-{i}")), Ct))
+            .ToList();
+        for (int i = 0; i < ClaudeDesk.MaxPending; i++)
+        {
+            await CardAsync(server, $"mkdir full-{i}");
+        }
+
+        Assert.Equal("", await EmptyAnswerAsync(server.CreateClient().SendAsync(Hook("/hooks/claude/permission", Permission("mkdir one-more")), Ct)));
+
+        Assert.Contains(server.Logs.Messages, m => m.Contains("trop de demandes en attente, question posée sur le PC", StringComparison.Ordinal));
+        for (int i = 0; i < 100 && waiting.Any(w => !w.IsCompleted); i++)
+        {
+            server.Clock.Advance(TimeSpan.FromSeconds(30));
+            await Task.Delay(20, Ct);
+        }
+
+        foreach (Task<HttpResponseMessage> hook in waiting)
+        {
+            await EmptyAnswerAsync(hook);
+        }
+    }
+
+    [Fact]
+    public async Task A_waiting_request_gets_no_decision_at_once_when_the_service_stops()
+    {
+        await using var server = new HookFactory();
+        await using Screen tablet = await Screen.OpenAsync(server);
+        Task<HttpResponseMessage> hook = server.CreateClient().SendAsync(Hook("/hooks/claude/permission", Permission("mkdir stopping", folder: "stop-demo")), Ct);
+        await CardAsync(server, "mkdir stopping");
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        server.Services.GetRequiredService<Microsoft.Extensions.Hosting.IHostApplicationLifetime>().StopApplication();
+
+        Assert.Equal("", await EmptyAnswerAsync(hook));
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5), $"The request took {watch.Elapsed} to be given back.");
+        // Stopping is no request left without an answer: the tablet is not told « a besoin de toi ».
+        Assert.DoesNotContain(server.Services.GetRequiredService<ClaudeDesk>().Snapshot().Notices, n => n.Session == "stop-demo");
     }
 
     [Fact]

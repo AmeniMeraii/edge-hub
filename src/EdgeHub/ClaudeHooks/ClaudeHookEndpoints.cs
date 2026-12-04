@@ -88,9 +88,10 @@ public static partial class ClaudeHookEndpoints
             using var nobodyThere = new CancellationTokenSource();
             using var waiting = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, lifetime.ApplicationStopping, nobodyThere.Token);
             Verdict? verdict;
+            bool full = false;
             using (hub.CancelWhenNoScreenElsewhere(NoScreenGrace, time, nobodyThere))
             {
-                verdict = await desk.AskAsync(request, settings.Wait, waiting.Token).ConfigureAwait(false);
+                verdict = await desk.AskAsync(request, settings.Wait, waiting.Token, whenFull: () => full = true).ConfigureAwait(false);
             }
 
             bool gaveUp = context.RequestAborted.IsCancellationRequested || lifetime.ApplicationStopping.IsCancellationRequested;
@@ -108,6 +109,7 @@ public static partial class ClaudeHookEndpoints
                 Verdict.OnPc => "renvoyée au PC depuis la tablette",
                 _ when context.RequestAborted.IsCancellationRequested => "Claude Code n'attend plus",
                 _ when gaveUp => "service arrêté, question posée sur le PC",
+                _ when full => "trop de demandes en attente, question posée sur le PC",
                 _ when nobodyThere.IsCancellationRequested => "plus d'écran sur un autre appareil, question posée sur le PC",
                 _ => "pas de réponse à temps, question posée sur le PC",
             });
@@ -216,7 +218,7 @@ public static partial class ClaudeHookEndpoints
     /// <summary>404 when the hooks are off or the call comes from another device, 401 without the hooks' token.</summary>
     private static IResult? Refusal(HttpContext context, HookSettings settings)
     {
-        if (string.IsNullOrEmpty(settings.TokenHash) || !ThisPc.IsTheCaller(context.Connection))
+        if (string.IsNullOrEmpty(settings.TokenHash) || !ThisPc.IsSurelyTheCaller(context.Connection))
         {
             return TypedResults.NotFound();
         }
