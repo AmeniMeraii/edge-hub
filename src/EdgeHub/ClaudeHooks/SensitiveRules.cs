@@ -37,6 +37,7 @@ public sealed partial class SensitiveRules
     public const string Alias = "définit un alias";
     public const string Settings = "change des réglages du système ou d'un service";
     public const string Piped = "fichiers choisis par la commande elle-même";
+    public const string NotListed = "hors de la liste de la tablette";
 
     /// <summary>
     /// The signs a command may not hold to be allowed from the tablet, whatever the shell: variables, escapes, wildcards,
@@ -54,13 +55,19 @@ public sealed partial class SensitiveRules
     /// <summary>The tools whose input Claude Code describes: the others (an MCP server's…) are judged on every text.</summary>
     private static readonly HashSet<string> KnownTools = new(StringComparer.Ordinal)
     {
-        "Bash", "PowerShell", "Write", "Edit", "MultiEdit", "NotebookEdit", "Read",
+        "Bash", "PowerShell", "Write", "Edit", "MultiEdit", "NotebookEdit", "Read", "Glob", "Grep",
     };
 
     private static readonly TimeSpan MatchTimeout = TimeSpan.FromMilliseconds(200);
 
     /// <summary>Folders that change how git, Claude Code or VS Code behave: writing there can run code later.</summary>
-    private static readonly HashSet<string> ProtectedFolders = new(StringComparer.OrdinalIgnoreCase) { ".git", ".claude", ".vscode", ".husky" };
+    private static readonly HashSet<string> ProtectedFolders = new(StringComparer.OrdinalIgnoreCase) { ".git", ".claude", ".vscode", ".husky", ".githooks" };
+
+    /// <summary>Files that make git or Claude Code run a program later: git hook managers, the project's MCP servers.</summary>
+    private static readonly HashSet<string> ProtectedFiles = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".mcp.json", "lefthook.yml", ".lefthook.yml", "lefthook-local.yml", ".pre-commit-config.yaml",
+    };
 
     /// <summary>Where a tool names the file it works on.</summary>
     private static readonly string[] FileFields = ["file_path", "notebook_path", "path"];
@@ -98,16 +105,68 @@ public sealed partial class SensitiveRules
         new(@"\bgit\b[^|;&\n]*\s(?:reflog\s+(?:expire|delete)\b|gc\b[^|;&\n]*\s--prune\b|update-ref\s+-d\b|filter-branch\b|filter-repo\b)", "réécrit l'historique"),
     ];
 
+    // The pieces of the tablet's list. A word is a name, a branch or a path, a drive letter at most before a colon: never an
+    // option (-f), a provider path (env:, alias:), a URL or an assignment (X=1). A ref never starts with + (forced) nor
+    // : (deleted). A remote is a name, never a URL.
+    private const string Word = @"(?:[A-Za-z]:)?[\w.@\\/][\w.@~\\/-]*";
+    private const string Quoted = @"(?:""[^""]*""|'[^']*')";
+    private const string Option = @"--?[a-zA-Z][\w-]*(?:[=:](?:[\w.@~\\/:,;=-]+|" + Quoted + "))?";
+    private const string Remote = @"[\w.][\w.-]*";
+    private const string Ref = @"[\w.@/][\w.@/-]*(?::[\w.@/][\w.@/-]*)?";
+    private const string Args = @"(?:\s+(?:" + Word + "|" + Quoted + "|" + Option + "|--))*";
+
+    /// <summary>
+    /// The commands the tablet may allow, each a regular expression for a whole command of a chain (case ignored). The
+    /// rest is answered on the PC. A build, the tests or an install run the project's code, as they would on the PC.
+    /// </summary>
+    public static IReadOnlyList<string> TabletDefaults { get; } =
+    [
+        // git: what Claude Code asks for most, without what forces, deletes, configures or runs something else.
+        @"git\s+status(?:\s+(?:-s|-b|-sb|--short|--branch|--porcelain(?:=v[12])?|-u(?:no|normal|all)?))*",
+        @"git\s+(?:diff|log|show)(?:\s+(?:" + Word + @"|-\d+|(?!--(?:output|ext-diff|textconv)\b)--?[a-zA-Z][\w-]*(?:=[\w.~/-]+)?|--))*",
+        @"git\s+add(?:\s+(?:-A|--all|-u|--update|-N|--intent-to-add|--|" + Word + "))+",
+        @"git\s+commit(?:\s+(?:-a|--all|-q|--quiet|-s|--signoff|(?:-m|--message)\s+" + Quoted + "))+",
+        @"git\s+push(?:\s+(?:-u|--set-upstream|--follow-tags|--tags|--dry-run))*(?:\s+" + Remote + @"(?:\s+" + Ref + @")?)?(?:\s+(?:-u|--set-upstream|--follow-tags|--tags))*",
+        @"git\s+(?:checkout\s+-b|switch\s+(?:-c|--create))\s+" + Ref + @"(?:\s+" + Ref + ")?",
+        @"git\s+switch\s+" + Ref,
+        @"git\s+(?:pull(?:\s+(?:--rebase|--ff-only|--no-rebase|--autostash))*|fetch(?:\s+(?:--all|--prune|--tags))*)(?:\s+" + Remote + @"(?:\s+" + Ref + ")?)?",
+        @"git\s+stash(?:\s+(?:push|pop|list|show|apply)(?:\s+(?:-u|--include-untracked|(?:-m|--message)\s+" + Quoted + "))*)?",
+        @"git\s+restore\s+--staged(?:\s+(?:--|" + Word + "))+",
+        @"git\s+branch(?:\s+(?:-a|-v|-vv|-r|--all|--show-current|--list))*(?:\s+(?:(?-i:-d)\s+)?" + Ref + ")?",
+        @"git\s+merge(?:\s+(?:--no-ff|--ff-only|--no-edit))*\s+" + Ref,
+        // .NET, npm and GitHub: building, testing and installing run the project's code, as on the PC.
+        @"dotnet\s+(?:build|test|restore|clean|run|format|pack)" + Args,
+        @"dotnet\s+(?:add|remove)(?:\s+" + Word + @")?\s+(?:package|reference)\s+" + Word + @"(?:\s+(?:-v|--version)\s+" + Word + ")?",
+        @"npm\s+(?:install|i|ci|test|t|start|uninstall|un|run|run-script)" + Args,
+        @"npx\s+(?:tsc|eslint|prettier|vitest|jest)" + Args,
+        @"gh\s+pr\s+(?:create|view|status|checks|list)" + Args,
+        // Folders, and what only reads.
+        @"(?:mkdir|md)(?:\s+-p)?(?:\s+" + Word + ")+",
+        @"New-Item(?:\s+(?:-ItemType\s+Directory|-Force|-Path\s+" + Word + "|" + Word + "))+",
+        @"(?:cd|chdir|Set-Location|sl|Push-Location|pushd)\s+" + Word,
+        @"(?:pwd|Get-Location)",
+        @"(?:ls|dir|Get-ChildItem|gci|cat|type|Get-Content|gc)(?:\s+(?:-[a-zA-Z]+(?:\s+\d+)?|" + Word + "))*",
+        @"(?:grep|Select-String|sls|findstr)(?:\s+(?:-[a-zA-Z]+|--[a-z][\w-]*(?:=[\w.,-]+)?|" + Quoted + "|" + Word + "))*",
+        @"(?:tail|head)(?:\s+-n)?(?:\s+-?\d+)?",
+        @"Select-Object(?:\s+-(?:First|Last|Skip)\s+\d+)+",
+        @"(?:Out-String|Out-Null|sort|uniq|wc(?:\s+-[lwc])?|Measure-Object(?:\s+-Line)?)",
+    ];
+
     private readonly (Regex Pattern, string Reason)[] _rules;
+    private readonly Regex[] _listed;
     private readonly string? _service;
     private readonly string? _profile;
 
     /// <param name="rules">The command rules: <see cref="Defaults"/>, or those of the settings.</param>
     /// <param name="serviceFolder">The Edge Hub service's own folder: no request may change it from the tablet.</param>
     /// <param name="userProfile">The user's profile; by default the current user's.</param>
-    public SensitiveRules(IEnumerable<SensitiveRule> rules, string? serviceFolder = null, string? userProfile = null)
+    /// <param name="tabletCommands">The commands the tablet may allow: <see cref="TabletDefaults"/>, or those of the settings.</param>
+    public SensitiveRules(IEnumerable<SensitiveRule> rules, string? serviceFolder = null, string? userProfile = null, IEnumerable<string>? tabletCommands = null)
     {
         ArgumentNullException.ThrowIfNull(rules);
+        _listed = (tabletCommands ?? TabletDefaults)
+            .Select(pattern => new Regex($@"\A(?:{pattern})\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, MatchTimeout))
+            .ToArray();
         _rules = rules
             .Select(rule => (new Regex(rule.Pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, MatchTimeout), rule.Reason))
             .ToArray();
@@ -199,6 +258,13 @@ public sealed partial class SensitiveRules
             }
         }
 
+        // Only Claude Code's own tools may be allowed from the tablet, and a shell only with a command it can read.
+        bool shell = toolName is "Bash" or "PowerShell";
+        if (toolName is null || !KnownTools.Contains(toolName) || (shell && command is null))
+        {
+            reasons.Add($"{NotListed} : {toolName ?? "?"}");
+        }
+
         if (toolInput is { ValueKind: JsonValueKind.Object } input
             && input.TryGetProperty("dangerouslyDisableSandbox", out JsonElement sandbox)
             && sandbox.ValueKind == JsonValueKind.True)
@@ -252,6 +318,8 @@ public sealed partial class SensitiveRules
             reasons.Add(Hidden);
         }
 
+        // A commit message written as Claude Code writes it runs nothing: the rest of the command is judged without it.
+        command = LiteralMessages(command);
         if (SignsToRead(command, powerShell) is { } signs)
         {
             reasons.Add($"{Unreadable} : {signs}");
@@ -331,6 +399,12 @@ public sealed partial class SensitiveRules
         foreach (Match cd in ChangeFolder().Matches(plain))
         {
             string target = cd.Groups["target"].Value.Trim();
+            if (GitBashDrive().IsMatch(target))
+            {
+                // cd /c/Users/… in Git Bash is cd C:\Users\…, the project's own folder maybe.
+                target = AsPath(target)!;
+            }
+
             if (target.Length == 0 || target == "-" || target.StartsWith('~') || target.StartsWith('/') || target.StartsWith('\\'))
             {
                 // cd alone is the home folder in Bash; cd - the previous one; / and \ a drive's root.
@@ -359,6 +433,127 @@ public sealed partial class SensitiveRules
                 }
             }
         }
+
+        if (Unlisted(command) is { } first)
+        {
+            reasons.Add($"{NotListed} : {first}");
+        }
+    }
+
+    /// <summary>
+    /// The command with Claude Code's literal messages as a plain <c>"…"</c>: a Bash heredoc whose end word is quoted
+    /// (<c>"$(cat &lt;&lt;'EOF' … EOF)"</c>) and a PowerShell literal here-string (<c>@'…'@</c>). Neither expands nor runs
+    /// anything. They are only taken outside quotes, where the shell reads them so, and only whole: a message whose end
+    /// line comes early is not one.
+    /// </summary>
+    private static string LiteralMessages(string command)
+    {
+        var read = new System.Text.StringBuilder(command.Length);
+        char quote = '\0';
+        for (int i = 0; i < command.Length; i++)
+        {
+            char c = command[i];
+            if (quote == '\0')
+            {
+                Match literal = HeredocMessage().Match(command, i);
+                if (!literal.Success)
+                {
+                    literal = HereString().Match(command, i);
+                }
+
+                if (literal.Success)
+                {
+                    read.Append("\"…\"");
+                    i += literal.Length - 1;
+                    continue;
+                }
+
+                if (c is '"' or '\'')
+                {
+                    quote = c;
+                }
+            }
+            else if (c == quote)
+            {
+                quote = '\0';
+            }
+
+            read.Append(c);
+        }
+
+        return read.ToString();
+    }
+
+    /// <summary>The first word of the first command of the chain the tablet's list does not hold, or null.</summary>
+    private string? Unlisted(string command)
+    {
+        foreach (string part in Segments(command))
+        {
+            string segment = part.Trim();
+            while (Redirection().Match(segment) is { Success: true } redirection)
+            {
+                segment = segment[..redirection.Index].TrimEnd();
+            }
+
+            if (segment.Length == 0)
+            {
+                continue;
+            }
+
+            bool listed;
+            try
+            {
+                listed = _listed.Any(pattern => pattern.IsMatch(segment));
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                listed = false;
+            }
+
+            if (!listed)
+            {
+                string first = segment.Split([' ', '\t'], 2)[0];
+                return first.Length > 40 ? first[..40] + "…" : first;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The commands of a chain: what lies between &amp;&amp;, ||, ;, |, a lone &amp; and line breaks, outside quotes.</summary>
+    private static List<string> Segments(string command)
+    {
+        var segments = new List<string>();
+        var current = new System.Text.StringBuilder();
+        char quote = '\0';
+        for (int i = 0; i < command.Length; i++)
+        {
+            char c = command[i];
+            if (quote != '\0')
+            {
+                quote = c == quote ? '\0' : quote;
+                current.Append(c);
+                continue;
+            }
+
+            bool redirects = c == '&' && ((i > 0 && command[i - 1] == '>') || (i + 1 < command.Length && command[i + 1] == '>'));
+            if (c is ';' or '|' or '\n' or '\r' || (c == '&' && !redirects))
+            {
+                segments.Add(current.ToString());
+                current.Clear();
+                continue;
+            }
+
+            if (c is '"' or '\'')
+            {
+                quote = c;
+            }
+
+            current.Append(c);
+        }
+
+        segments.Add(current.ToString());
+        return segments;
     }
 
     /// <summary>
@@ -425,6 +620,10 @@ public sealed partial class SensitiveRules
             if (ProtectedFolders.Contains(segment))
             {
                 reasons.Add(InFolder(segment));
+            }
+            else if (ProtectedFiles.Contains(segment))
+            {
+                reasons.Add($"touche à {segment.ToLowerInvariant()}, qui lance du code plus tard");
             }
             else if (ShortNameSegment().IsMatch(segment))
             {
@@ -502,8 +701,8 @@ public sealed partial class SensitiveRules
             return word;
         }
 
-        // /etc/x: the root of a drive. A single /x is a switch (del /s, dir /b), and /dev/null is nowhere.
-        if (SlashRooted().IsMatch(word) && !word.Equals("/dev/null", StringComparison.Ordinal))
+        // /etc/x and /Users: the root of a drive. A single /x is a switch (del /s, dir /b), and /dev/null is nowhere.
+        if ((SlashRooted().IsMatch(word) || RootFolder().IsMatch(word)) && !word.Equals("/dev/null", StringComparison.Ordinal))
         {
             return word;
         }
@@ -595,6 +794,18 @@ public sealed partial class SensitiveRules
     [GeneratedRegex(@"^//[^/]")]
     private static partial Regex UncSlashes();
 
+    /// <summary>Claude Code's commit message in Bash, from here: its end line is the first line that is exactly EOF.</summary>
+    [GeneratedRegex(@"\G""\$\(cat <<'EOF'(?=\r?\n)(?:(?!\r?\nEOF(?:\r?\n|\z))[\s\S])*\r?\nEOF\r?\n[ \t]*\)""")]
+    private static partial Regex HeredocMessage();
+
+    /// <summary>A PowerShell literal here-string, from here: it ends at the first line that starts with '@.</summary>
+    [GeneratedRegex(@"\G@'[ \t]*(?=\r?\n)(?:(?!\r?\n[ \t]*'@)[\s\S])*\r?\n'@")]
+    private static partial Regex HereString();
+
+    /// <summary>A redirection that ends a command: 2&gt;&amp;1, to /dev/null, or to a file whose path the rules judge.</summary>
+    [GeneratedRegex(@"\s*(?:\d?>>?\s*(?:&\d|/dev/null|[\w.@\\/-]+)|&>\s*/dev/null)\z")]
+    private static partial Regex Redirection();
+
     /// <summary>A change of folder at the start of a command, and its target if any.</summary>
     [GeneratedRegex(@"(?:^|[;&|(\n{])\s*(?:cd|chdir|pushd|sl|set-location|push-location)(?=\s|$|[;&|)])(?:[ \t]+(?<target>[^\s;&|)]+))?", RegexOptions.IgnoreCase)]
     private static partial Regex ChangeFolder();
@@ -608,8 +819,13 @@ public sealed partial class SensitiveRules
     [GeneratedRegex(@"(?<![A-Za-z0-9])[A-Za-z]:[\\/]")]
     private static partial Regex InnerDrive();
 
-    [GeneratedRegex(@"^/(?<drive>[A-Za-z])/(?<rest>.*)$")]
+    /// <summary>A drive in Git Bash: /c/Users/…, or /c alone, its root.</summary>
+    [GeneratedRegex(@"^/(?<drive>[A-Za-z])(?:/(?<rest>.*))?$")]
     private static partial Regex GitBashDrive();
+
+    /// <summary>A folder at the root of the drive, such as /Users or /tmp: two letters at least, so that /s stays a switch.</summary>
+    [GeneratedRegex(@"^/[^/\s]{2,}$")]
+    private static partial Regex RootFolder();
 
     [GeneratedRegex(@"^[A-Za-z]:")]
     private static partial Regex DriveWord();

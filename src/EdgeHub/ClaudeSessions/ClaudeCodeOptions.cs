@@ -34,6 +34,12 @@ public sealed class ClaudeCodeOptions : IValidatableObject
     /// <summary>The commands the tablet may not allow. Null: <see cref="SensitiveRules.Defaults"/>; a list replaces them.</summary>
     public List<SensitiveRule>? SensitiveCommands { get; set; }
 
+    /// <summary>
+    /// The commands the tablet may allow, as regular expressions that each match a whole command of a chain. Null:
+    /// <see cref="SensitiveRules.TabletDefaults"/>; a list replaces them.
+    /// </summary>
+    public List<string>? TabletCommands { get; set; }
+
     /// <summary>Where <c>decisions.log</c> goes: <c>%LOCALAPPDATA%\EdgeHub</c> by default. Empty: no log.</summary>
     public string DecisionsFolder { get; set; } = Path.Combine("%LOCALAPPDATA%", "EdgeHub");
 
@@ -89,6 +95,14 @@ public sealed class ClaudeCodeOptions : IValidatableObject
             if (string.IsNullOrWhiteSpace(rule.Reason))
             {
                 yield return new ValidationResult($"ClaudeCode:SensitiveCommands:{i}:Reason est vide : la carte de la tablette doit dire pourquoi la commande est sensible.", [nameof(SensitiveCommands)]);
+            }
+        }
+
+        for (int i = 0; i < (TabletCommands?.Count ?? 0); i++)
+        {
+            if (SensitiveRules.PatternError(TabletCommands![i]) is { } error)
+            {
+                yield return new ValidationResult($"ClaudeCode:TabletCommands:{i} n'est pas une expression régulière valide : {error}", [nameof(TabletCommands)]);
             }
         }
     }

@@ -85,7 +85,7 @@ public sealed class HookInputTests
         PermissionRequestInfo request = Permission("Bash", new { command = "git push --force" });
 
         Assert.True(request.Sensitive);
-        Assert.Equal("push forcé", request.Reason);
+        Assert.Equal($"push forcé, {SensitiveRules.NotListed} : git", request.Reason);
     }
 
     [Fact]
@@ -109,7 +109,8 @@ public sealed class HookInputTests
     {
         PermissionRequestInfo request = Permission("WebFetch", new { url = "https://example.test/doc", prompt = "Résume" });
 
-        Assert.Equal((PermissionKind.Other, """{"url":"https://example.test/doc","prompt":"Résume"}""", false), (request.Kind, request.Summary, request.Sensitive));
+        Assert.Equal((PermissionKind.Other, """{"url":"https://example.test/doc","prompt":"Résume"}""", true), (request.Kind, request.Summary, request.Sensitive));
+        Assert.Equal($"{SensitiveRules.NotListed} : WebFetch", request.Reason);
     }
 
     [Fact]
@@ -120,17 +121,17 @@ public sealed class HookInputTests
         Assert.Equal(2001, request.Summary.Length);
         Assert.EndsWith("…", request.Summary, StringComparison.Ordinal);
         Assert.True(request.Sensitive);
-        Assert.Equal(HookInput.TooLong, request.Reason);
+        Assert.EndsWith(HookInput.TooLong, request.Reason, StringComparison.Ordinal);
     }
 
     [Fact]
     public void A_command_too_long_to_show_whole_cannot_be_allowed_from_the_tablet()
     {
-        PermissionRequestInfo request = Permission("PowerShell", new { command = "echo " + new string('x', 9000) });
+        PermissionRequestInfo request = Permission("PowerShell", new { command = "git add " + new string('x', 9000) });
 
         Assert.Equal(HookInput.MaxCommandLength + 1, request.Summary.Length);
         Assert.True(request.Sensitive);
-        Assert.Equal(HookInput.TooLong, request.Reason);
+        Assert.EndsWith(HookInput.TooLong, request.Reason, StringComparison.Ordinal);
     }
 
     [Fact]

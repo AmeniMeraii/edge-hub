@@ -16,7 +16,7 @@ public sealed class HookSettings
         ArgumentNullException.ThrowIfNull(options);
         TokenHash = options.HookTokenHash;
         Wait = TimeSpan.FromSeconds(options.PermissionTimeoutSeconds);
-        Rules = new SensitiveRules(options.SensitiveCommands ?? SensitiveRules.Defaults, serviceFolder);
+        Rules = new SensitiveRules(options.SensitiveCommands ?? SensitiveRules.Defaults, serviceFolder, tabletCommands: options.TabletCommands);
         Tablets = options.Tablets();
     }
 

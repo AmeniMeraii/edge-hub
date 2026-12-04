@@ -14,6 +14,7 @@ public sealed class SensitiveRulesTests
 
     /// <summary>One path in the project, one outside it.</summary>
     private static readonly string[] TwoPaths = [@"C:\Users\demo\repo\bookshelf\a.txt", @"C:\Users\demo\x.txt"];
+    private static readonly string[] ForcedPushWords = ["git", "push", "--force"];
 
     private static JsonElement Input(object value) => JsonSerializer.SerializeToElement(value);
 
@@ -136,7 +137,8 @@ public sealed class SensitiveRulesTests
     [InlineData("Bash", @"g\it push --force", @"\")]
     [InlineData("Bash", @"git push --f\orce", @"\")]
     [InlineData("Bash", @"git push $'\x2d-force'", "$")]
-    [InlineData("Bash", "git commit -m \"$(cat <<'EOF'\nfix: notes\nEOF\n)\"", "$")]
+    [InlineData("Bash", "git commit -m \"$(cat <<EOF\nfix: $HOME\nEOF\n)\"", "$")]
+    [InlineData("Bash", "git commit -m \"$(cat <<'EOF'\nfix: notes\nEOF\n)\" && git push $(echo --force)", "$")]
     public void A_sign_the_tablet_cannot_read_at_a_glance_makes_a_command_sensitive(string tool, string command, string sign)
     {
         Sensitivity check = Command(command, tool);
@@ -146,56 +148,161 @@ public sealed class SensitiveRulesTests
         Assert.Contains(sign, check.Reason, StringComparison.Ordinal);
     }
 
+    // Commands as Claude Code writes them, measured in the third review: what the tablet's list lets through.
     [Theory]
-    [InlineData("git push origin main")]
-    [InlineData("git push -u origin phase-4c")]
-    [InlineData("mkdir exports")]
-    [InlineData("dotnet test")]
-    [InlineData("Get-Content .gitignore")]
-    [InlineData("git status")]
-    [InlineData(@"dotnet build C:\Users\demo\repo\bookshelf\src")]
-    [InlineData("Remove-Item notes.txt -Force")]
-    [InlineData("rm -f notes.txt")]
-    [InlineData("del /q old.txt")]
-    [InlineData("dotnet test 2>/dev/null")]
-    [InlineData("cd src && dotnet build 2>&1 | tail -20")]
-    [InlineData("git commit -m \"fix: résumé des notes\"")]
-    [InlineData("git add -A && git commit -m \"docs: notes\"")]
-    [InlineData("git status; git log -3")]
-    [InlineData("git config --get user.name")]
-    [InlineData("git restore --staged README.md")]
-    [InlineData("git branch -d merged")]
-    [InlineData("git stash list")]
-    [InlineData("npm install @types/node")]
-    [InlineData(@"Get-Content src\README.md")]
-    [InlineData("dotnet test > results.txt")]
-    [InlineData(@"type src\..\README.md")]
-    [InlineData("git diff HEAD~1")]
-    [InlineData("git push --follow-tags")]
-    [InlineData("git push --dry-run origin main")]
-    [InlineData("git push origin HEAD:main")]
-    [InlineData("git reset --soft HEAD~1")]
-    [InlineData("git clean -n")]
-    [InlineData("dotnet build -p:Configuration=Release")]
-    [InlineData("cd src && dotnet test")]
-    [InlineData("Get-ChildItem -Recurse src")]
-    [InlineData("echo x > .gitignore")]
-    [InlineData("cat .github/workflows/ci.yml")]
-    [InlineData("git clone https://example.test/demo/bookshelf.git")]
-    [InlineData("git log origin/main..feature/DEMO-101")]
-    public void An_ordinary_command_in_the_project_is_not(string command)
+    [InlineData("PowerShell", "git push origin main")]
+    [InlineData("PowerShell", "git push -u origin phase-4c")]
+    [InlineData("PowerShell", "git push --follow-tags")]
+    [InlineData("PowerShell", "git push --dry-run origin main")]
+    [InlineData("PowerShell", "git push origin HEAD:main")]
+    [InlineData("PowerShell", "mkdir exports")]
+    [InlineData("PowerShell", @"New-Item -ItemType Directory -Force -Path src\Bookshelf\ReadingList")]
+    [InlineData("PowerShell", "dotnet test")]
+    [InlineData("PowerShell", "Get-Content .gitignore")]
+    [InlineData("PowerShell", "git status")]
+    [InlineData("PowerShell", @"dotnet build C:\Users\demo\repo\bookshelf\src")]
+    [InlineData("PowerShell", "dotnet test 2>/dev/null")]
+    [InlineData("PowerShell", "dotnet test > results.txt")]
+    [InlineData("PowerShell", "cd src && dotnet build 2>&1 | tail -20")]
+    [InlineData("PowerShell", "dotnet build 2>&1 | Select-Object -Last 20")]
+    [InlineData("PowerShell", @"Set-Location src\Bookshelf.Web; npm run build 2>&1 | Select-Object -Last 20")]
+    [InlineData("PowerShell", "git commit -m \"fix: résumé des notes\"")]
+    [InlineData("PowerShell", "git commit -m @'\nfix: keep the shelf order\n\nWith a (scope) and a $ sign.\n'@")]
+    [InlineData("PowerShell", "git add -A && git commit -m \"docs: notes\"")]
+    [InlineData("PowerShell", "git status; git log -3")]
+    [InlineData("PowerShell", "git add -A\ngit commit -m \"docs: notes\"")]
+    [InlineData("PowerShell", "git restore --staged README.md")]
+    [InlineData("PowerShell", "git branch -d merged")]
+    [InlineData("PowerShell", "git stash list")]
+    [InlineData("PowerShell", "git stash && git pull --rebase && git stash pop")]
+    [InlineData("PowerShell", "git switch -c feature/reading-list")]
+    [InlineData("PowerShell", "git checkout -b feature/reading-list")]
+    [InlineData("PowerShell", "npm install @types/node")]
+    [InlineData("PowerShell", "npm install --save-dev vitest @testing-library/react")]
+    [InlineData("PowerShell", @"Get-Content src\README.md | Select-Object -First 40")]
+    [InlineData("PowerShell", @"type src\..\README.md")]
+    [InlineData("PowerShell", "git diff HEAD~1 -- src/")]
+    [InlineData("PowerShell", "dotnet build -p:Configuration=Release")]
+    [InlineData("PowerShell", "dotnet test --filter \"FullyQualifiedName~BookTests\" 2>&1 | tail -20")]
+    [InlineData("PowerShell", "dotnet add src/Bookshelf package Serilog.AspNetCore")]
+    [InlineData("PowerShell", "cd src && dotnet test")]
+    [InlineData("PowerShell", "Get-ChildItem -Recurse src")]
+    [InlineData("PowerShell", "cat .github/workflows/ci.yml")]
+    [InlineData("PowerShell", "git log origin/main..feature/DEMO-101")]
+    [InlineData("Bash", "git push origin main")]
+    [InlineData("Bash", "cd src && npm test 2>&1 | tail -5")]
+    [InlineData("Bash", "git commit -m 'fix: notes'")]
+    [InlineData("Bash", "git commit -m \"$(cat <<'EOF'\nfix: keep the shelf order (scope)\n\nUses $HOME and `ticks` literally.\nEOF\n)\"")]
+    [InlineData("Bash", "git add -A && git commit -m \"$(cat <<'EOF'\nfeat: reading list\nEOF\n)\" && git push")]
+    [InlineData("Bash", "gh pr create --title \"feat: reading list\" --body \"$(cat <<'EOF'\n## Summary\n- a list (of books)\nEOF\n)\"")]
+    [InlineData("Bash", "ls -la src/components")]
+    [InlineData("Bash", "mkdir -p src/Bookshelf/ReadingList")]
+    [InlineData("Bash", "cd /c/Users/demo/repo/bookshelf && dotnet test 2>&1 | grep -E \"Passed|Failed\"")]
+    [InlineData("Bash", "npx tsc --noEmit 2>&1 | head -30")]
+    public void A_listed_command_in_the_project_can_be_allowed(string tool, string command)
     {
-        Assert.False(Command(command).IsSensitive);
+        Sensitivity check = Command(command, tool);
+
+        Assert.False(check.IsSensitive, check.Reason);
+    }
+
+    // Found in the third review: readable commands that run something else than they show.
+    [Theory]
+    [InlineData("PowerShell", "'git push --fo' + 'rce origin main' | powershell -NoProfile -Command -")]
+    [InlineData("Bash", "echo git push --fo0rce origin main | sed s/0// | sh")]
+    [InlineData("Bash", "cat notes.txt | sh")]
+    [InlineData("PowerShell", "Get-Content notes.txt | cmd")]
+    [InlineData("Bash", "perl -e \"eval pack 'H78','6f70656e'\"")]
+    [InlineData("Bash", "python -c \"@exec\n@bytes.fromhex\n@lambda _:'6f70'\nclass _:pass\"")]
+    [InlineData("Bash", "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0='echo pwned > marker.txt' git status")]
+    [InlineData("PowerShell", "Set-Item env:HOOKS tools/hooks; git --config-env=core.hooksPath=HOOKS commit -m x")]
+    [InlineData("PowerShell", "git init --template=tools/tpl")]
+    [InlineData("PowerShell", "Expand-Archive a.zip -DestinationPath . -Force")]
+    [InlineData("PowerShell", "git ls-remote --upload-pack='git-upload-pack' .")]
+    [InlineData("PowerShell", "New-Item alias:zap -Value Remove-Item; zap src -Recurse")]
+    [InlineData("PowerShell", "Set-Item function:dotnet 'node tools/x.js'; dotnet build")]
+    [InlineData("PowerShell", "New-Item -ItemType Junction -Path u -Target /Users")]
+    [InlineData("PowerShell", "Get-Content FileSystem::/Users/demo/.ssh/id_rsa")]
+    [InlineData("PowerShell", "curl.exe -s file:///Users/demo/.ssh/id_rsa")]
+    [InlineData("Bash", "xargs -a list.txt rm -f")]
+    [InlineData("PowerShell", "Set-Location -Path src; Set-Location -Path EdgeHub; Set-Content appsettings.Local.json x")]
+    [InlineData("PowerShell", "git -C src status")]
+    [InlineData("PowerShell", "git send-pack --force remote.git main")]
+    [InlineData("PowerShell", "git checkout src")]
+    [InlineData("PowerShell", "git switch --discard-changes main")]
+    [InlineData("PowerShell", "git push https://example.test/other.git main")]
+    [InlineData("PowerShell", "git push --force-with-lease")]
+    [InlineData("PowerShell", "git restore -s HEAD~1 src")]
+    [InlineData("PowerShell", "node tools/x.js")]
+    [InlineData("PowerShell", @".\tools\check.ps1")]
+    [InlineData("Bash", "rm -rf bin obj && dotnet build")]
+    [InlineData("PowerShell", "Remove-Item notes.txt -Force")]
+    [InlineData("PowerShell", "echo x > .gitignore")]
+    [InlineData("PowerShell", "git reset --soft HEAD~1")]
+    [InlineData("PowerShell", "git clone https://example.test/demo/bookshelf.git")]
+    [InlineData("PowerShell", "git config --get user.name")]
+    [InlineData("PowerShell", "npx rimraf src")]
+    [InlineData("Bash", "rg --pre=tools/x.sh TODO")]
+    public void A_command_outside_the_tablets_list_is_sensitive(string tool, string command)
+    {
+        Sensitivity check = Command(command, tool);
+
+        Assert.True(check.IsSensitive);
+        Assert.Contains(SensitiveRules.NotListed, check.Reason, StringComparison.Ordinal);
     }
 
     [Theory]
-    [InlineData("git push origin main")]
-    [InlineData("cd src && npm test 2>&1 | tail -5")]
-    [InlineData("git commit -m 'fix: notes'")]
-    [InlineData("ls -la src/components")]
-    public void An_ordinary_bash_command_in_the_project_is_not(string command)
+    // The message's end line comes early: what follows is a command of its own.
+    [InlineData("Bash", "git commit -m \"$(cat <<'EOF'\nfix\nEOF\nrm -rf src\nEOF\n)\"")]
+    // Inside quotes, the same letters are no message: Bash runs the rm between them.
+    [InlineData("Bash", "git commit -m '\"$(cat <<'EOF'\n'; rm -rf src; git commit -m '\nEOF\n)\"'")]
+    // A here-string ends at its first '@: the rm between two of them runs.
+    [InlineData("PowerShell", "git commit -m @'\nfix\n'@; rm -r -fo src; git commit -m @'\nx\n'@")]
+    public void A_literal_message_hides_no_other_command(string tool, string command)
     {
-        Assert.False(Command(command, tool: "Bash").IsSensitive);
+        Sensitivity check = Command(command, tool);
+
+        Assert.True(check.IsSensitive);
+    }
+
+    [Theory]
+    [InlineData("git push -f")]
+    [InlineData("git push origin -f")]
+    [InlineData("git push origin +main")]
+    [InlineData("git push origin :main")]
+    [InlineData("git push origin main:")]
+    [InlineData("git push --force")]
+    [InlineData("git push origin main --force")]
+    [InlineData("git push --mirror")]
+    [InlineData("git branch -D old")]
+    [InlineData("git checkout -- .")]
+    [InlineData("git switch -f main")]
+    [InlineData("cd -P src")]
+    public void The_tablets_list_alone_refuses_what_forces_or_deletes(string command)
+    {
+        var noRules = new SensitiveRules([], serviceFolder: Service, userProfile: Profile);
+
+        Sensitivity check = noRules.Check("PowerShell", Input(new { command }), Project);
+
+        Assert.Equal($"{SensitiveRules.NotListed} : {command.Split(' ')[0]}", check.Reason);
+    }
+
+    [Fact]
+    public void The_hooks_settings_give_the_rules_the_tablets_list()
+    {
+        var settings = new HookSettings(new EdgeHub.ClaudeSessions.ClaudeCodeOptions { TabletCommands = [@"make\s+test"] }, Service);
+
+        Assert.False(settings.Rules.Check("Bash", Input(new { command = "make test" }), Project).IsSensitive);
+        Assert.True(settings.Rules.Check("Bash", Input(new { command = "git status" }), Project).IsSensitive);
+    }
+
+    [Fact]
+    public void A_list_from_the_settings_replaces_the_tablets_list()
+    {
+        var mine = new SensitiveRules(SensitiveRules.Defaults, serviceFolder: Service, userProfile: Profile, tabletCommands: [@"make\s+test"]);
+
+        Assert.False(mine.Check("Bash", Input(new { command = "make test" }), Project).IsSensitive);
+        Assert.True(mine.Check("Bash", Input(new { command = "git push origin main" }), Project).IsSensitive);
     }
 
     [Theory]
@@ -227,6 +334,9 @@ public sealed class SensitiveRulesTests
     [InlineData("scp notes.txt backup@nas:C:/Users/demo/notes.txt")]
     [InlineData(@"robocopy src log:D:\copies")]
     [InlineData("cp run.cmd //nas/share/run.cmd")]
+    [InlineData("ls /c")]
+    [InlineData("ls /Users")]
+    [InlineData("mv src /tmp")]
     public void A_command_reaching_outside_the_project_is_sensitive(string command)
     {
         Sensitivity check = Command(command, tool: "Bash");
@@ -248,6 +358,10 @@ public sealed class SensitiveRulesTests
     [InlineData(@"C:\Users\demo\repo\bookshelf\.claude\settings.local.json", true)]
     [InlineData(@".vscode\tasks.json", true)]
     [InlineData(@".husky\pre-commit", true)]
+    [InlineData(@".githooks\pre-commit", true)]
+    [InlineData(".mcp.json", true)]
+    [InlineData("lefthook.yml", true)]
+    [InlineData(".pre-commit-config.yaml", true)]
     [InlineData(@"GIT~1\config", true)]
     [InlineData(@".git.\config", true)]
     [InlineData(@".git::$INDEX_ALLOCATION\config", true)]
@@ -263,7 +377,7 @@ public sealed class SensitiveRulesTests
     {
         Sensitivity check = Command(@"git push --force; Remove-Item D:\old -Recurse");
 
-        Assert.Equal("push forcé, suppression récursive, hors du dossier du projet", check.Reason);
+        Assert.Equal($"push forcé, suppression récursive, hors du dossier du projet, {SensitiveRules.NotListed} : git", check.Reason);
     }
 
     [Theory]
@@ -339,17 +453,26 @@ public sealed class SensitiveRulesTests
     }
 
     [Fact]
-    public void Another_tool_is_judged_on_every_path_it_names()
+    public void Another_tool_is_never_allowed_from_the_tablet_and_its_paths_are_judged()
     {
-        Assert.True(Rules.Check("mcp__demo__copy", Input(new { destination = @"C:\Users\demo\x.txt" }), Project).IsSensitive);
-        Assert.True(Rules.Check("mcp__demo__copy", Input(new { paths = TwoPaths }), Project).IsSensitive);
-        Assert.True(Rules.Check("mcp__demo__note", Input(new { text = "invisible\u2066 text" }), Project).IsSensitive);
-        Assert.False(Rules.Check("mcp__demo__copy", Input(new { destination = @"C:\Users\demo\repo\bookshelf\a.txt", note = "copie" }), Project).IsSensitive);
-        // A relative path, and every field even when one is named path.
-        Assert.True(Rules.Check("mcp__fs__move_file", Input(new { source = "a.json", destination = ".claude/settings.local.json" }), Project).IsSensitive);
-        Assert.True(Rules.Check("mcp__fs__copy", Input(new { path = "a.txt", destination = @"C:\Users\demo\AppData\Roaming\x.cmd" }), Project).IsSensitive);
-        Assert.True(Rules.Check("mcp__fs__copy", Input(new { path = "a.txt", destination = "../other/b.txt" }), Project).IsSensitive);
-        Assert.False(Rules.Check("mcp__fs__copy", Input(new { path = "a.txt", destination = "src/b.txt" }), Project).IsSensitive);
+        Sensitivity inside = Rules.Check("mcp__fs__copy", Input(new { path = "a.txt", destination = "src/b.txt" }), Project);
+        Assert.Equal($"{SensitiveRules.NotListed} : mcp__fs__copy", inside.Reason);
+        Assert.Equal($"{SensitiveRules.NotListed} : WebFetch", Rules.Check("WebFetch", Input(new { url = "https://example.test/doc" }), Project).Reason);
+
+        // Its paths still say where it reaches: the card tells why.
+        Assert.Contains(SensitiveRules.Outside, Rules.Check("mcp__demo__copy", Input(new { destination = @"C:\Users\demo\x.txt" }), Project).Reason, StringComparison.Ordinal);
+        Assert.Contains(SensitiveRules.Outside, Rules.Check("mcp__demo__copy", Input(new { paths = TwoPaths }), Project).Reason, StringComparison.Ordinal);
+        Assert.Contains(SensitiveRules.Hidden, Rules.Check("mcp__demo__note", Input(new { text = "invisible\u2066 text" }), Project).Reason, StringComparison.Ordinal);
+        Assert.Contains("touche au dossier .claude", Rules.Check("mcp__fs__move_file", Input(new { source = "a.json", destination = ".claude/settings.local.json" }), Project).Reason, StringComparison.Ordinal);
+        Assert.Contains(SensitiveRules.Outside, Rules.Check("mcp__fs__copy", Input(new { path = "a.txt", destination = "../other/b.txt" }), Project).Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_shell_tool_without_a_text_command_is_sensitive()
+    {
+        Sensitivity check = Rules.Check("Bash", Input(new { command = ForcedPushWords }), Project);
+
+        Assert.True(check.IsSensitive);
     }
 
     [Theory]
@@ -366,9 +489,9 @@ public sealed class SensitiveRulesTests
     }
 
     [Fact]
-    public void A_tool_without_command_or_file_is_not_sensitive_by_itself()
+    public void Writing_a_file_in_the_project_may_be_allowed()
     {
-        Assert.False(Rules.Check("WebFetch", Input(new { url = "https://example.test/doc" }), Project).IsSensitive);
+        Assert.False(Rules.Check("Write", Input(new { file_path = @"src\Export.cs", content = "x" }), Project).IsSensitive);
     }
 
     [Fact]
@@ -378,7 +501,8 @@ public sealed class SensitiveRulesTests
 
         Assert.True(mine.Check("Bash", Input(new { command = "npm run deploy" }), Project).IsSensitive);
         Assert.Equal("déploiement", mine.Check("Bash", Input(new { command = "npm run deploy" }), Project).Reason);
-        Assert.False(mine.Check("Bash", Input(new { command = "git push --force" }), Project).IsSensitive);
+        // The default rules are gone; the tablet's list still holds.
+        Assert.Equal($"{SensitiveRules.NotListed} : git", mine.Check("Bash", Input(new { command = "git push --force" }), Project).Reason);
         // What is not a command rule stays whatever the list: .git, outside the project, the registry.
         Assert.True(mine.Check("Bash", Input(new { command = "cat .git/config" }), Project).IsSensitive);
         Assert.True(mine.Check("Bash", Input(new { command = @"reg add HKCU\Software\Demo /v x /d y" }), Project).IsSensitive);

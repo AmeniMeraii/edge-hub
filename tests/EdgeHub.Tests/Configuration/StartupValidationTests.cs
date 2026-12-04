@@ -75,6 +75,17 @@ public sealed class StartupValidationTests
         Assert.Contains("ClaudeCode:SensitiveCommands:0", failure.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("(unclosed")]
+    [InlineData("")]
+    public void A_tablet_command_needs_a_valid_pattern(string pattern)
+    {
+        var failure = Assert.Throws<OptionsValidationException>(() => ValidatedClaudeCode(new() { ["ClaudeCode:TabletCommands:0"] = pattern }));
+
+        Assert.Contains("ClaudeCode:TabletCommands:0", failure.Message, StringComparison.Ordinal);
+        Assert.Equal([@"make\s+test"], ValidatedClaudeCode(new() { ["ClaudeCode:TabletCommands:0"] = @"make\s+test" }).TabletCommands);
+    }
+
     [Fact]
     public void A_tablet_address_must_be_an_ip_address()
     {
