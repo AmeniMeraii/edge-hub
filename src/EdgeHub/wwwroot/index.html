@@ -254,6 +254,8 @@ button.on { border-color: var(--accent); color: var(--accent); }
   display: none; flex-wrap: wrap; gap: 0 8px; align-items: center; overflow-wrap: anywhere; cursor: pointer;
 }
 .cc-notice.show { display: flex; }
+/* Page Réunions : en haut, elle couvrirait « Bip des demandes » ; elle passe au-dessus des points et des messages. */
+body[data-page="1"] .cc-notice { top: auto; bottom: 64px; }
 .cc-notice.done { border-color: var(--ok); }
 .cc-notice b { font-weight: 600; }
 .cc-notices { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 13px; color: var(--muted); }
@@ -1028,6 +1030,7 @@ button.on { border-color: var(--accent); color: var(--accent); }
     $("pages").style.transform = `translateX(calc(${-page * 100}% - ${page * 24}px))`;
     document.querySelectorAll(".page").forEach((p, j) => { p.inert = j !== page; p.setAttribute("aria-hidden", j !== page); });
     document.querySelectorAll("#dots button").forEach(b => b.classList.toggle("on", +b.dataset.page === page));
+    document.body.dataset.page = page;
     store.set("page", page);
   }
   document.querySelectorAll("#dots button").forEach(b => b.onclick = () => { lastTouch = Date.now(); showPage(+b.dataset.page); });
@@ -1203,7 +1206,8 @@ button.on { border-color: var(--accent); color: var(--accent); }
     if (ccCurrent()) return "alert";
     const sb = $("sport").classList;
     if (sb.contains("soon") || sb.contains("now")) return "alert";
-    if (Date.now() < remindAlertUntil) return "alert";
+    // Le rappel donne l'alerte tant que rien n'y a répondu : « Terminé », « Changer de tâche » ou une pause l'arrêtent.
+    if (cur && !(isBreak && endAt) && Date.now() < remindAlertUntil) return "alert";
     if (Date.now() < buddyTempUntil && buddyTemp) return buddyTemp;
     if (isBreak && endAt) return "happy";
     if (claudeReading()) return "reading";
@@ -1347,7 +1351,9 @@ button.on { border-color: var(--accent); color: var(--accent); }
     else if (status === 403) toast("Autoriser et Refuser se font depuis la tablette, pas depuis le PC.");
     else if (status === 401) toast("Jeton refusé : rouvre l'adresse complète avec ?k=");
     // Sans réponse, la décision a pu arriver quand même : la carte part au message suivant si le PC l'a reçue.
-    else if (status === 0) toast("Pas de réponse du PC : si la carte reste, réessaie ou réponds dans VS Code.");
+    else if (status === 0) toast(ccStale(card)
+      ? "Pas de réponse du PC : la réponse est peut-être arrivée, regarde VS Code."
+      : "Pas de réponse du PC : si la carte reste, réessaie ou réponds dans VS Code.");
     else toast("Le PC n'a pas pu prendre la réponse : réessaie, ou réponds dans VS Code.");
     renderCard(); tickBuddy(new Date());
   }
@@ -1472,8 +1478,9 @@ button.on { border-color: var(--accent); color: var(--accent); }
   // Le flux se ferme quand la page est cachée (tablette en veille), et repart dès qu'elle revient.
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "hidden") { connectLive(); return; }
-    // Ce qui a été reçu avant la veille ne s'affiche plus : la carte reviendra avec le premier message frais.
-    live.fresh = false;
+    // Ce qui a été reçu avant la veille ne s'affiche plus : la carte part tout de suite, et reviendra comme une
+    // nouvelle carte avec le premier message frais, quel que soit le rythme de la boucle.
+    live.fresh = false; renderCard();
     clearTimeout(live.retry);
     if (live.source) { live.source.close(); live.source = null; }
   });

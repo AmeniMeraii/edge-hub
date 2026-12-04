@@ -163,9 +163,11 @@ public sealed class LiveStateHub
 
         public void OnScreensChanged(object? sender, EventArgs e)
         {
-            bool nobody = _hub.ScreensElsewhere == 0;
             lock (_gate)
             {
+                // Counted under the lock: when a screen leaves as another comes, the last one to get here sees the
+                // count left by both, and the timer follows it.
+                bool nobody = _hub.ScreensElsewhere == 0;
                 if (_disposed || nobody == _armed)
                 {
                     return;

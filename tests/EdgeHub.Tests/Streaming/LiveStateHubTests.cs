@@ -1,5 +1,6 @@
 using EdgeHub.Streaming;
 using EdgeHub.SystemStats;
+using EdgeHub.Tests.TestSupport;
 
 namespace EdgeHub.Tests.Streaming;
 
@@ -11,6 +12,53 @@ public sealed class LiveStateHubTests
 
     /// <summary>A state that never comes fails the test instead of hanging it.</summary>
     private static Task<bool> Soon(ValueTask<bool> next) => next.AsTask().WaitAsync(TimeSpan.FromSeconds(5), Ct);
+
+    [Fact]
+    public void A_request_is_given_up_when_no_screen_of_another_device_is_there_from_the_start()
+    {
+        var hub = new LiveStateHub();
+        var clock = new ManualTimeProvider(DateTimeOffset.UtcNow);
+        using var source = new CancellationTokenSource();
+
+        using IDisposable watch = hub.CancelWhenNoScreenElsewhere(TimeSpan.FromSeconds(10), clock, source);
+        clock.Advance(TimeSpan.FromSeconds(9));
+        Assert.False(source.IsCancellationRequested);
+        clock.Advance(TimeSpan.FromSeconds(1));
+
+        Assert.True(source.IsCancellationRequested);
+    }
+
+    [Fact]
+    public async Task A_screen_on_the_pc_does_not_keep_a_request()
+    {
+        var hub = new LiveStateHub();
+        var clock = new ManualTimeProvider(DateTimeOffset.UtcNow);
+        using var source = new CancellationTokenSource();
+        hub.Publish(State(cpu: 1));
+        await using var onThePc = hub.Subscribe(fromAnotherDevice: false, Ct).GetAsyncEnumerator(Ct);
+        Assert.True(await Soon(onThePc.MoveNextAsync()));
+
+        using IDisposable watch = hub.CancelWhenNoScreenElsewhere(TimeSpan.FromSeconds(10), clock, source);
+        clock.Advance(TimeSpan.FromSeconds(10));
+
+        Assert.True(source.IsCancellationRequested);
+    }
+
+    [Fact]
+    public async Task A_request_is_kept_while_a_screen_of_another_device_is_there()
+    {
+        var hub = new LiveStateHub();
+        var clock = new ManualTimeProvider(DateTimeOffset.UtcNow);
+        using var source = new CancellationTokenSource();
+        hub.Publish(State(cpu: 1));
+        await using var tablet = hub.Subscribe(fromAnotherDevice: true, Ct).GetAsyncEnumerator(Ct);
+        Assert.True(await Soon(tablet.MoveNextAsync()));
+
+        using IDisposable watch = hub.CancelWhenNoScreenElsewhere(TimeSpan.FromSeconds(10), clock, source);
+        clock.Advance(TimeSpan.FromSeconds(30));
+
+        Assert.False(source.IsCancellationRequested);
+    }
 
     [Fact]
     public async Task A_new_subscriber_first_receives_the_latest_state()
