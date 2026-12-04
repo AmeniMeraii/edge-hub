@@ -44,7 +44,7 @@ Whatever the list, a request is also sensitive when it:
 - comes from a session whose folder is a drive's root, your profile or one of its parents, or a `.git` folder;
 - touches the registry, runs an encoded command (`-EncodedCommand`) or a text as code (`Invoke-Expression`), holds invisible characters, or runs outside Claude Code's sandbox (`dangerouslyDisableSandbox`).
 
-In doubt (a path it cannot read, an input too long to show whole), a request is sensitive. A few ordinary commands come out sensitive too, such as a search for a text that looks like a path (`rg "/api/x"`): the card then goes to the PC.
+In doubt (a path it cannot read, an input too long to show whole), a request is sensitive. A few ordinary commands come out sensitive too, such as a search for a text that looks like a path (`rg "/api/x"`): the card is then red, and the request is allowed on the PC.
 
 ## Timeouts
 
