@@ -70,6 +70,15 @@ public sealed class HookInputTests
     }
 
     [Fact]
+    public void Another_reason_replaces_the_one_of_the_tablets_list()
+    {
+        // The card names the command off the list only when nothing else says why: it would read the reason as a command.
+        string description = "Seed" + (char)0x200B + " the books";
+        Assert.Equal(SensitiveRules.Hidden, Permission("Bash", new { command = "node tools/seed-books.js", description }).Reason);
+        Assert.Equal(HookInput.TooLong, Permission("mcp__demo__create_issue", new { body = new string('x', 3000) }).Reason);
+    }
+
+    [Fact]
     public void A_description_with_invisible_characters_makes_the_request_sensitive()
     {
         string description = "Push" + (char)0x202E + " the branch";

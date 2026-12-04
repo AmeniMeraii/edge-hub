@@ -38,6 +38,8 @@ public sealed partial class SensitiveRules
     public const string Settings = "change des réglages du système ou d'un service";
     public const string Piped = "fichiers choisis par la commande elle-même";
     public const string NotListed = "hors de la liste de la tablette";
+    public const string RemoteFolder = "un dossier du projet porte le nom du dépôt distant";
+    public const string TooManyFolders = "trop de changements de dossier pour être suivis";
 
     /// <summary>
     /// The signs a command may not hold to be allowed from the tablet, whatever the shell: variables, escapes, wildcards,
@@ -59,6 +61,9 @@ public sealed partial class SensitiveRules
     };
 
     private static readonly TimeSpan MatchTimeout = TimeSpan.FromMilliseconds(200);
+
+    /// <summary>Beyond this, the folders a command goes through are not followed, and the request is sensitive.</summary>
+    private const int MaxChangesOfFolder = 16;
 
     /// <summary>Folders that change how git, Claude Code or VS Code behave: writing there can run code later.</summary>
     private static readonly HashSet<string> ProtectedFolders = new(StringComparer.OrdinalIgnoreCase) { ".git", ".claude", ".vscode", ".husky", ".githooks" };
@@ -110,11 +115,11 @@ public sealed partial class SensitiveRules
     // holds no quote of the other kind and does not end with \, which Windows PowerShell 5.1 would pass on as more
     // arguments. A ref never starts with + (forced) nor : (deleted). A remote is origin or upstream, never a folder.
     private const string Word = @"(?:[A-Za-z]:)?[\w.\\/][\w.@~\\/-]*";
-    private const string Quoted = @"(?:""[^""]*(?<!\\)""|'[^'""]*')";
+    private const string Quoted = @"(?:""[^""]*(?<!\\)""|'[^'""]*(?<!\\)')";
     private const string Option = @"--?[a-zA-Z][\w-]*(?:[=:](?:[\w.@~\\/:,=-]+|" + Quoted + "))?";
-    private const string Remote = "(?:origin|upstream)";
+    private const string Remote = "(?-i:origin|upstream)";
     private const string Ref = @"[\w.@/][\w.@/-]*(?::[\w.@/][\w.@/-]*)?";
-    private const string Package = @"[\w.@/][\w.@/-]*";
+    private const string Package = @"(?:@[\w.-]+/)?\w[\w.-]*(?:@[\w.-]+)?";
     private const string Args = @"(?:\s+(?:" + Word + "|" + Quoted + "|" + Option + "|--))*";
 
     /// <summary>After <c>--</c>, what goes to the project's own script or program.</summary>
@@ -125,6 +130,9 @@ public sealed partial class SensitiveRules
     /// a library): only the project's own .csproj or .sln are built.
     /// </summary>
     private const string DotnetWord = @"(?![^\s]*\.(?:cs|csx|vb|fs|fsx|proj|targets|props|rsp|dll|exe)(?:\s|$))(?:[A-Za-z]:)?[\w.\\/][\w.\\/-]*";
+
+    /// <summary>The ordinary options of dotnet's build commands, by their name.</summary>
+    private const string DotnetOptions = @"-c\s+\w+|--configuration\s+\w+|-f\s+[\w.-]+|--framework\s+[\w.-]+|-v\s+\w+|--verbosity\s+\w+|--no-build|--no-restore|--nologo|--no-incremental|-warnaserror|--verify-no-changes|--project\s+" + DotnetWord + @"|-p:Configuration=\w+";
 
     /// <summary>
     /// The commands the tablet may allow, each a regular expression for a whole command of a chain (case ignored). The
@@ -138,9 +146,9 @@ public sealed partial class SensitiveRules
         @"git\s+(?:diff|log|show)(?:\s+(?:" + Word + @"|-\d+|(?!--(?:output|ext-diff|textconv)\b)--?[a-zA-Z][\w-]*(?:=[\w.~/-]+)?|--))*",
         @"git\s+add(?:\s+(?:-A|--all|-u|--update|-N|--intent-to-add|--|" + Word + "))+",
         // A message is required: without one, git would wait for an editor.
-        @"git\s+commit(?=[^\n]*\s(?:-m|-am|--message)\s)(?:\s+(?:-a|--all|-q|--quiet|-s|--signoff|(?:-m|-am|--message)\s+" + Quoted + "))+",
+        @"git\s+commit(?=[^\n]*\s(?:-m|-am|--message)\s)(?:\s+(?:-a|--all|-q|--quiet|(?-i:-s)|--signoff|(?:-m|-am|--message)\s+" + Quoted + "))+",
         @"git\s+push(?:\s+(?:-u|--set-upstream|--follow-tags|--tags|--dry-run))*(?:\s+" + Remote + @"(?:\s+" + Ref + @")?)?(?:\s+(?:-u|--set-upstream|--follow-tags|--tags))*",
-        @"git\s+(?:checkout\s+-b|switch\s+(?:-c|--create))\s+" + Ref + @"(?:\s+" + Ref + ")?",
+        @"git\s+(?:checkout\s+(?-i:-b)|switch\s+(?:(?-i:-c)|--create))\s+" + Ref + @"(?:\s+" + Ref + ")?",
         @"git\s+switch\s+" + Ref,
         @"git\s+(?:pull(?:\s+(?:--rebase|--ff-only|--no-rebase|--autostash))*|fetch(?:\s+(?:--all|--prune|--tags))*)(?:\s+" + Remote + @"(?:\s+" + Ref + ")?)?",
         @"git\s+stash(?:\s+(?:push|pop|list|show|apply)(?:\s+(?:-u|--include-untracked|(?:-m|--message)\s+" + Quoted + "))*)?",
@@ -151,8 +159,11 @@ public sealed partial class SensitiveRules
         @"git\s+remote(?:\s+-v)?",
         @"git\s+(?:rm|mv)(?:\s+(?:--cached|--|" + Word + "))+",
         @"git\s+tag(?:\s+(?:-l|--list|" + Ref + "))?",
-        // .NET: options by their name, none that names a program, a logger, a package source or a response file.
-        @"dotnet\s+(?:build|test|restore|clean|run|format|pack)(?:\s+(?:" + DotnetWord + @"|-c\s+\w+|--configuration\s+\w+|-f\s+[\w.-]+|--framework\s+[\w.-]+|-v\s+\w+|--verbosity\s+\w+|--no-build|--no-restore|--nologo|--no-incremental|-warnaserror|--verify-no-changes|--filter\s+(?:" + Quoted + @"|[\w.~=-]+)|--logger\s+(?:""console;verbosity=\w+""|console|trx)|--project\s+[\w.\\/-]+|-p:Configuration=\w+|--collect:""XPlat Code Coverage""))*" + ScriptArgs,
+        // .NET: options by their name, none that names a program, a logger, a package source or a response file. Only
+        // test knows the test options; only run and test pass what follows -- on (to the program, to the tests).
+        @"dotnet\s+(?:build|restore|clean|format|pack)(?:\s+(?:" + DotnetWord + "|" + DotnetOptions + "))*",
+        @"dotnet\s+run(?:\s+(?:" + DotnetWord + "|" + DotnetOptions + "))*" + ScriptArgs,
+        @"dotnet\s+test(?:\s+(?:" + DotnetWord + "|" + DotnetOptions + @"|--filter\s+(?:" + Quoted + @"|[\w.~=-]+)|--logger\s+(?:""console;verbosity=\w+""|console|trx)|--collect:""XPlat Code Coverage""))*" + ScriptArgs,
         @"dotnet\s+(?:add|remove)(?:\s+" + Word + @")?\s+(?:package|reference)\s+" + Word + @"(?:\s+(?:-v|--version)\s+[\w.-]+)?",
         @"dotnet\s+(?:--version|--info|--list-sdks|--list-runtimes)",
         @"dotnet\s+sln(?:\s+[\w.\\/-]+)?\s+(?:add|remove|list)(?:\s+[\w.\\/-]+)*",
@@ -305,6 +316,12 @@ public sealed partial class SensitiveRules
             reasons.Add(NoSandbox);
         }
 
+        // « hors de la liste » only alone: the card shows it as « À répondre sur le PC » with the command it names.
+        if (reasons.Count > 1)
+        {
+            reasons.RemoveAll(reason => reason.StartsWith(NotListed, StringComparison.Ordinal));
+        }
+
         return reasons.Count == 0 ? Sensitivity.None : new Sensitivity(true, string.Join(", ", reasons.Distinct(StringComparer.Ordinal)));
     }
 
@@ -434,9 +451,16 @@ public sealed partial class SensitiveRules
 
         // Each cd is read from where the previous one led (cd src; cd EdgeHub reaches src\EdgeHub), and a relative path
         // of the command from every folder it may run in. A path that may lead elsewhere is read from the project: from
-        // there, ..\ goes furthest.
+        // there, ..\ goes furthest. Past a few changes of folder, the paths are not followed: their cost grows too fast.
+        MatchCollection changes = ChangeFolder().Matches(plain);
+        if (changes.Count > MaxChangesOfFolder)
+        {
+            reasons.Add(TooManyFolders);
+            return;
+        }
+
         var folders = new List<string> { project };
-        foreach (Match cd in ChangeFolder().Matches(plain))
+        foreach (Match cd in changes)
         {
             string target = cd.Groups["target"].Value.Trim();
             if (GitBashDrive().IsMatch(target))
@@ -456,8 +480,23 @@ public sealed partial class SensitiveRules
             }
         }
 
+        // git takes a remote it does not know for a folder of that name, and runs that folder's hooks.
+        foreach (Match remote in RemoteCommand().Matches(plain))
+        {
+            foreach (string name in remote.Groups["rest"].Value.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries))
+            {
+                if ((name.Equals("origin", StringComparison.OrdinalIgnoreCase) || name.Equals("upstream", StringComparison.OrdinalIgnoreCase))
+                    && folders.Any(folder => Path.Exists(Path.Combine(folder, name)) || Path.Exists(Path.Combine(folder, name + ".git"))))
+                {
+                    reasons.Add(RemoteFolder);
+                }
+            }
+        }
+
         foreach (Match word in Words().Matches(command))
         {
+            // A quoted text is a message or a pattern: only what may lead elsewhere is judged in it.
+            bool quoted = word.Value.StartsWith('"') || word.Value.StartsWith('\'');
             foreach (string candidate in Candidates(word.Value.Trim('"', '\'')))
             {
                 if (candidate.StartsWith('~') || AsPath(candidate) is not null)
@@ -479,7 +518,7 @@ public sealed partial class SensitiveRules
                             reasons.Add(Service);
                         }
 
-                        if (ProjectPaths.IsInside(full, project))
+                        if (!quoted && ProjectPaths.IsInside(full, project))
                         {
                             // A protected folder or file named from here (> .mcp.json, .githooks/pre-commit), or a short name
                             // with an extension (DIRECT~1.PRO). HEAD~1 is a commit, not a short name.
@@ -679,6 +718,12 @@ public sealed partial class SensitiveRules
             }
         }
 
+        // In PowerShell, @name spreads a variable's items as arguments (a scoped package such as @types/node is a word).
+        if (powerShell && Splat().IsMatch(command) && !signs.Contains('@'))
+        {
+            signs.Add('@');
+        }
+
         return signs.Count == 0 ? null : string.Join(' ', signs);
     }
 
@@ -871,12 +916,20 @@ public sealed partial class SensitiveRules
     private static partial Regex HeredocMessage();
 
     /// <summary>A PowerShell literal here-string, from here: it ends at the first line that starts with '@.</summary>
-    [GeneratedRegex(@"\G@'[ \t]*(?=\r?\n)(?:(?!\r?\n[ \t]*'@)[\s\S])*\r?\n'@", RegexOptions.None, 200)]
+    [GeneratedRegex(@"\G@'[ \t]*(?=\r?\n)(?:(?!\r?\n[ \t]*['\u2018-\u201B]@)[^""])*(?<!\\)\r?\n'@", RegexOptions.None, 200)]
     private static partial Regex HereString();
 
     /// <summary>What comes before a literal message: a commit's, a stash's or a pull request's message option.</summary>
-    [GeneratedRegex(@"\A\s*(?:git\s+(?:commit|stash\s+push)\b[^\n]*\s(?:-m|-am|--message)|gh\s+pr\s+create\b[^\n]*\s(?:-t|--title|-b|--body))\s+\z", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\A\s*(?:git\s+(?:commit|stash\s+push)\b[^\n]*\s(?:-m|-am|--message)|gh\s+pr\s+create\b[^\n]*\s(?:(?-i:-t|-b)|--title|--body))\s+\z", RegexOptions.IgnoreCase)]
     private static partial Regex MessageFlag();
+
+    /// <summary>@name at the start of a word, which PowerShell spreads; not a scoped package such as @types/node.</summary>
+    [GeneratedRegex(@"(?<![^\s;|&,(])@(?=[\w?:])(?![\w.-]+/)")]
+    private static partial Regex Splat();
+
+    /// <summary>A git command that names a remote, and what follows it in its command.</summary>
+    [GeneratedRegex(@"\bgit\s+(?:push|pull|fetch)\b(?<rest>[^|;&\n]*)", RegexOptions.IgnoreCase)]
+    private static partial Regex RemoteCommand();
 
     /// <summary>A carriage return that no line feed follows.</summary>
     [GeneratedRegex(@"\r(?!\n)")]

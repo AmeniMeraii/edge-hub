@@ -105,6 +105,7 @@ public sealed record HookInput(
         return ProjectPaths.IsInside(full, Cwd) ? Path.GetRelativePath(Path.GetFullPath(Cwd), full) : full;
     }
 
+    /// <summary>One more reason. « hors de la liste » gives way to it: the card shows that one only alone.</summary>
     private static Sensitivity With(Sensitivity sensitivity, string reason) =>
-        new(true, sensitivity.Reason is null ? reason : $"{sensitivity.Reason}, {reason}");
+        new(true, sensitivity.Reason is null || sensitivity.Reason.StartsWith(SensitiveRules.NotListed, StringComparison.Ordinal) ? reason : $"{sensitivity.Reason}, {reason}");
 }

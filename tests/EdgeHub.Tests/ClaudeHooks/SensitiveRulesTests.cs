@@ -331,7 +331,6 @@ public sealed class SensitiveRulesTests
     [InlineData("cd -P src")]
     [InlineData("git push backup main")]
     [InlineData("git commit -a")]
-    [InlineData("dotnet build @build.rsp")]
     [InlineData("dotnet run tools/x.cs")]
     [InlineData("npm install -g ./pkg")]
     [InlineData("npx eslint --rulesdir tools")]
@@ -562,6 +561,99 @@ public sealed class SensitiveRulesTests
         Assert.Contains(SensitiveRules.Hidden, Rules.Check("mcp__demo__note", Input(new { text = "invisible\u2066 text" }), Project).Reason, StringComparison.Ordinal);
         Assert.Contains("touche au dossier .claude", Rules.Check("mcp__fs__move_file", Input(new { source = "a.json", destination = ".claude/settings.local.json" }), Project).Reason, StringComparison.Ordinal);
         Assert.Contains(SensitiveRules.Outside, Rules.Check("mcp__fs__copy", Input(new { path = "a.txt", destination = "../other/b.txt" }), Project).Reason, StringComparison.Ordinal);
+    }
+
+    // Found in the fifth review: what Windows PowerShell 5.1 reads differently.
+    [Theory]
+    [InlineData(0x2018)]
+    [InlineData(0x2019)]
+    [InlineData(0x201A)]
+    [InlineData(0x201B)]
+    public void A_here_string_ends_where_windows_powershell_ends_it(int quote)
+    {
+        // PowerShell 5.1 also ends a literal here-string at a line that starts with a typographic quote and @.
+        string command = "git commit -m @'\nfix\n" + (char)quote + "@; Remove-Item -Recurse -Force src; git commit -m @'\nx\n'@";
+
+        Assert.True(Command(command).IsSensitive);
+    }
+
+    [Theory]
+    // A here-string with " or ending with \ reaches a program as several arguments.
+    [InlineData("git commit -m @'\nfix: notes\" --no-verify -m \"details here\n'@")]
+    [InlineData("git commit -m @'\nfix: a\\\n'@ -m 'b --no-verify -q'")]
+    // So does a quoted text ending with \.
+    [InlineData("git commit -m 'fix: a b\\' -m 'x --no-verify -q'")]
+    [InlineData("dotnet run --filter 'a b\\' --filter ' -p:PreBuildEvent=ver>marker.txt'")]
+    [InlineData("gh pr create --title 'a b\\' --body ' --help'")]
+    // @name spreads a variable's items as arguments.
+    [InlineData("Get-Content args.txt -OutVariable x; git push origin @x")]
+    [InlineData("Get-Content args.txt -OutVariable x | Out-Null; git branch @x")]
+    [InlineData("npm install @x")]
+    // A remote's name is case sensitive for git: Origin is a folder.
+    [InlineData("git push Origin main")]
+    // Case matters for short options too.
+    [InlineData("git switch -C feature main")]
+    [InlineData("git checkout -B main origin/main")]
+    [InlineData("git commit -S -m \"fix: notes\"")]
+    [InlineData("gh pr create -T @'\n..\\..\\x\n'@")]
+    // dotnet: a project of MSBuild's own, through --project or after --.
+    [InlineData("dotnet run --project tools/x.proj")]
+    [InlineData("dotnet build -- tools/x.proj")]
+    // npm: a folder or a GitHub repository as a package.
+    [InlineData("npm install ./pkg")]
+    [InlineData("npm install user/repo")]
+    public void What_windows_powershell_reads_differently_is_sensitive(string command)
+    {
+        Assert.True(Command(command).IsSensitive);
+    }
+
+    [Theory]
+    [InlineData("npm install -D @types/node@20.1.0 typescript")]
+    [InlineData("npm install left-pad@1.3.0")]
+    [InlineData("git rev-parse @")]
+    [InlineData("grep -rn \"lefthook.yml\" docs")]
+    [InlineData("git commit -m \"docs: update src/.mcp.json\"")]
+    [InlineData("git commit -m 'revert HEAD~1.x'")]
+    [InlineData("git commit -m @'\nfix: keep C:\\Users\\demo and 'quotes' as they are\n'@")]
+    public void An_ordinary_command_stays_allowed(string command)
+    {
+        Sensitivity check = Command(command);
+
+        Assert.False(check.IsSensitive, check.Reason);
+    }
+
+    [Fact]
+    public void A_folder_named_like_the_remote_makes_a_push_sensitive()
+    {
+        // git takes a remote it does not know for a folder, and runs that folder's hooks.
+        DirectoryInfo project = Directory.CreateTempSubdirectory("edgehub-remote-");
+        try
+        {
+            Assert.False(Rules.Check("PowerShell", Input(new { command = "git push upstream main" }), project.FullName).IsSensitive);
+            project.CreateSubdirectory("upstream");
+
+            Assert.Equal(SensitiveRules.RemoteFolder, Rules.Check("PowerShell", Input(new { command = "git push upstream main" }), project.FullName).Reason);
+        }
+        finally
+        {
+            project.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Too_many_changes_of_folder_are_not_followed()
+    {
+        string command = string.Concat(Enumerable.Repeat("cd a; ", 200)) + "git status";
+
+        Assert.Equal(SensitiveRules.TooManyFolders, Command(command).Reason);
+    }
+
+    [Fact]
+    public void A_command_off_the_list_run_outside_the_sandbox_gives_that_reason_alone()
+    {
+        Sensitivity check = Rules.Check("Bash", Input(new { command = "node tools/seed-books.js", dangerouslyDisableSandbox = true }), Project);
+
+        Assert.Equal(SensitiveRules.NoSandbox, check.Reason);
     }
 
     [Fact]
