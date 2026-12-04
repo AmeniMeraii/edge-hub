@@ -24,6 +24,9 @@ public sealed record HookInput(
     /// <summary>Beyond this, a command is cut on the card, so the tablet may not allow it.</summary>
     public const int MaxCommandLength = 8000;
 
+    /// <summary>Beyond this, the description is cut: written by the model, it never pushes the command out of sight.</summary>
+    public const int MaxDescriptionLength = 300;
+
     private static readonly JsonSerializerOptions Compact = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     public static HookInput From(JsonElement root)
@@ -53,6 +56,16 @@ public sealed record HookInput(
         if (SensitiveRules.Text(ToolInput, "command") is { } command)
         {
             string? description = SensitiveRules.Text(ToolInput, "description");
+            if (description is not null && SensitiveRules.HasHiddenCharacters(description))
+            {
+                sensitivity = With(sensitivity, SensitiveRules.Hidden);
+            }
+
+            if (description is { Length: > MaxDescriptionLength })
+            {
+                description = description[..MaxDescriptionLength] + "…";
+            }
+
             return command.Length <= MaxCommandLength
                 ? Card(PermissionKind.Command, command, description, sensitivity)
                 : Card(PermissionKind.Command, command[..MaxCommandLength] + "…", description, With(sensitivity, TooLong));

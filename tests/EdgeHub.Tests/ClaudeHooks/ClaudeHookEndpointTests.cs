@@ -365,6 +365,77 @@ public sealed class ClaudeHookEndpointTests(ClaudeHookEndpointTests.HookFactory 
     }
 
     [Fact]
+    public async Task A_request_goes_back_to_the_pc_soon_after_the_last_tablet_left()
+    {
+        await using var server = new ManualClockFactory();
+        Screen tablet = await Screen.OpenAsync(server);
+        Task<HttpResponseMessage> hook = server.CreateClient().SendAsync(Hook("/hooks/claude/permission", Permission("mkdir asleep", folder: "asleep-demo")), Ct);
+        await CardAsync(server, "mkdir asleep");
+
+        // The tablet goes to sleep: its screen closes the stream. A screen opened on the PC meanwhile changes nothing.
+        await tablet.DisposeAsync();
+        await NoScreenElsewhereAsync(server);
+        Screen? onThePc = null;
+        TimeSpan advanced = TimeSpan.Zero;
+        while (!hook.IsCompleted && advanced < TimeSpan.FromSeconds(20))
+        {
+            server.Clock.Advance(TimeSpan.FromSeconds(1));
+            advanced += TimeSpan.FromSeconds(1);
+            if (advanced == TimeSpan.FromSeconds(5))
+            {
+                onThePc = await Screen.OpenAsync(server, from: null, decides: false);
+            }
+
+            await Task.Delay(20, Ct);
+        }
+
+        if (onThePc is not null)
+        {
+            await onThePc.DisposeAsync();
+        }
+
+        Assert.Equal("", await EmptyAnswerAsync(hook));
+        Assert.InRange(advanced, ClaudeHookEndpoints.NoScreenGrace, ClaudeHookEndpoints.NoScreenGrace + TimeSpan.FromSeconds(3));
+        Assert.Contains((await DeskAsync(server)).GetProperty("notices").EnumerateArray(), n => (n.GetProperty("session").GetString(), n.GetProperty("kind").GetString()) == ("asleep-demo", "NeedsYou"));
+    }
+
+    [Fact]
+    public async Task A_request_keeps_waiting_when_the_tablet_comes_back_in_time()
+    {
+        await using var server = new ManualClockFactory();
+        Screen first = await Screen.OpenAsync(server);
+        Task<HttpResponseMessage> hook = server.CreateClient().SendAsync(Hook("/hooks/claude/permission", Permission("mkdir back-soon")), Ct);
+        string id = (await CardAsync(server, "mkdir back-soon")).GetProperty("id").GetString()!;
+
+        await first.DisposeAsync();
+        await NoScreenElsewhereAsync(server);
+        server.Clock.Advance(TimeSpan.FromSeconds(2));
+        await using Screen again = await Screen.OpenAsync(server);
+        for (int i = 0; i < 6; i++)
+        {
+            server.Clock.Advance(TimeSpan.FromSeconds(2));
+            await Task.Delay(20, Ct);
+        }
+
+        Assert.False(hook.IsCompleted);
+        Assert.Equal(HttpStatusCode.NoContent, await AnswerAsync(server, id, "allow"));
+        using HttpResponseMessage answer = await hook.WaitAsync(TimeSpan.FromSeconds(20), Ct);
+        Assert.Contains("\"allow\"", await answer.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+    }
+
+    /// <summary>Bounded: until the service has seen the last screen of another device leave.</summary>
+    private static async Task NoScreenElsewhereAsync(ManualClockFactory server)
+    {
+        LiveStateHub hub = server.Services.GetRequiredService<LiveStateHub>();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        while (hub.ScreensElsewhere > 0)
+        {
+            await Task.Delay(20, timeout.Token);
+        }
+    }
+
+    [Fact]
     public async Task Settings_changed_while_the_service_runs_change_nothing_until_it_starts_again()
     {
         // An agent working in the service's folder rewrites its settings once the service has started, before any request

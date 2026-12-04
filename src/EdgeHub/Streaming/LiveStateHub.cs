@@ -53,6 +53,23 @@ public sealed class LiveStateHub
         }
     }
 
+    /// <summary>Raised when a screen connects or leaves, outside the hub's lock.</summary>
+    private event EventHandler? ScreensChanged;
+
+    /// <summary>
+    /// Cancels <paramref name="source"/> once no screen of another device has been connected for <paramref name="grace"/>,
+    /// until the returned object is disposed: a request does not wait for a tablet that went to sleep.
+    /// </summary>
+    public IDisposable CancelWhenNoScreenElsewhere(TimeSpan grace, TimeProvider time, CancellationTokenSource source)
+    {
+        ArgumentNullException.ThrowIfNull(time);
+        ArgumentNullException.ThrowIfNull(source);
+        var watch = new ScreenWatch(this, grace, time, source);
+        ScreensChanged += watch.OnScreensChanged;
+        watch.OnScreensChanged(this, EventArgs.Empty);
+        return watch;
+    }
+
     public void Publish(LiveState state)
     {
         lock (_gate)
@@ -104,6 +121,7 @@ public sealed class LiveStateHub
             }
         }
 
+        ScreensChanged?.Invoke(this, EventArgs.Empty);
         try
         {
             await foreach (LiveState state in subscriber.Channel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
@@ -117,8 +135,77 @@ public sealed class LiveStateHub
             {
                 _subscribers.Remove(subscriber);
             }
+
+            ScreensChanged?.Invoke(this, EventArgs.Empty);
         }
     }
 
     private sealed record Subscriber(Channel<LiveState> Channel, bool FromAnotherDevice);
+
+    /// <summary>A timer armed while no screen of another device is connected, and stopped as soon as one is.</summary>
+    private sealed class ScreenWatch : IDisposable
+    {
+        private readonly LiveStateHub _hub;
+        private readonly TimeSpan _grace;
+        private readonly CancellationTokenSource _source;
+        private readonly ITimer _timer;
+        private readonly Lock _gate = new();
+        private bool _armed;
+        private bool _disposed;
+
+        public ScreenWatch(LiveStateHub hub, TimeSpan grace, TimeProvider time, CancellationTokenSource source)
+        {
+            _hub = hub;
+            _grace = grace;
+            _source = source;
+            _timer = time.CreateTimer(_ => Elapsed(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        }
+
+        public void OnScreensChanged(object? sender, EventArgs e)
+        {
+            bool nobody = _hub.ScreensElsewhere == 0;
+            lock (_gate)
+            {
+                if (_disposed || nobody == _armed)
+                {
+                    return;
+                }
+
+                _armed = nobody;
+                _timer.Change(nobody ? _grace : Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            }
+        }
+
+        public void Dispose()
+        {
+            _hub.ScreensChanged -= OnScreensChanged;
+            lock (_gate)
+            {
+                _disposed = true;
+                _timer.Dispose();
+            }
+        }
+
+        private void Elapsed()
+        {
+            // A screen that comes back disarms the timer. One back just as the time runs out may miss the request,
+            // which then goes to the PC: the safe side.
+            lock (_gate)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+            }
+
+            try
+            {
+                _source.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // The request ended meanwhile.
+            }
+        }
+    }
 }

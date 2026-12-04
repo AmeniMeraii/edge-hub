@@ -61,6 +61,25 @@ public sealed class HookInputTests
     }
 
     [Fact]
+    public void A_long_description_is_cut_and_the_command_stays_whole()
+    {
+        PermissionRequestInfo request = Permission("PowerShell", new { command = "git status", description = new string('d', 1000) });
+
+        Assert.Equal(new string('d', HookInput.MaxDescriptionLength) + "…", request.Description);
+        Assert.Equal(("git status", false), (request.Summary, request.Sensitive));
+    }
+
+    [Fact]
+    public void A_description_with_invisible_characters_makes_the_request_sensitive()
+    {
+        string description = "Push" + (char)0x202E + " the branch";
+
+        PermissionRequestInfo request = Permission("PowerShell", new { command = "git status", description });
+
+        Assert.Equal((true, SensitiveRules.Hidden), (request.Sensitive, request.Reason));
+    }
+
+    [Fact]
     public void A_risky_command_comes_with_its_reason()
     {
         PermissionRequestInfo request = Permission("Bash", new { command = "git push --force" });

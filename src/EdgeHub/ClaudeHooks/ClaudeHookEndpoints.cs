@@ -22,6 +22,12 @@ public static partial class ClaudeHookEndpoints
 
     private static readonly JsonSerializerOptions AnswerJson = new(JsonSerializerDefaults.Web);
 
+    /// <summary>
+    /// A request waits no longer once no screen of another device has been connected for this long (the tablet asleep):
+    /// long enough for a screen to come back from a short switch.
+    /// </summary>
+    public static readonly TimeSpan NoScreenGrace = TimeSpan.FromSeconds(10);
+
     /// <summary>Tools whose « allow » would mean something else than a permission (approve a plan, skip a question): always on the PC.</summary>
     private static readonly HashSet<string> PcOnlyTools = new(StringComparer.OrdinalIgnoreCase) { "ExitPlanMode", "AskUserQuestion" };
 
@@ -46,6 +52,7 @@ public static partial class ClaudeHookEndpoints
         [FromServices] LiveStateHub hub,
         [FromServices] IClaudeSessionReader sessions,
         [FromServices] IHostApplicationLifetime lifetime,
+        [FromServices] TimeProvider time,
         [FromServices] ILoggerFactory loggers)
     {
         if (Refusal(context, settings) is { } refusal)
@@ -77,13 +84,20 @@ public static partial class ClaudeHookEndpoints
 
             PermissionRequestInfo request = input.ToPermission(sessions.NameOf(input.TranscriptPath, input.Cwd), settings.Rules);
 
-            // Claude Code stops waiting, or the service stops: either way, no decision at once.
-            using var waiting = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, lifetime.ApplicationStopping);
-            Verdict? verdict = await desk.AskAsync(request, settings.Wait, waiting.Token).ConfigureAwait(false);
-            bool gaveUp = waiting.IsCancellationRequested;
+            // Claude Code stops waiting, the service stops, or no tablet is left (asleep): no decision at once.
+            using var nobodyThere = new CancellationTokenSource();
+            using var waiting = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, lifetime.ApplicationStopping, nobodyThere.Token);
+            Verdict? verdict;
+            using (hub.CancelWhenNoScreenElsewhere(NoScreenGrace, time, nobodyThere))
+            {
+                verdict = await desk.AskAsync(request, settings.Wait, waiting.Token).ConfigureAwait(false);
+            }
+
+            bool gaveUp = context.RequestAborted.IsCancellationRequested || lifetime.ApplicationStopping.IsCancellationRequested;
             if (verdict is null && !gaveUp)
             {
-                // Its time is up, or too many requests wait: the question goes back to the PC, and the tablet says so.
+                // Its time is up, the tablet left, or too many requests wait: the question goes back to the PC, and the
+                // tablet says so.
                 desk.Notify(NoticeKind.NeedsYou, request.Session);
             }
 
@@ -94,6 +108,7 @@ public static partial class ClaudeHookEndpoints
                 Verdict.OnPc => "renvoyée au PC depuis la tablette",
                 _ when context.RequestAborted.IsCancellationRequested => "Claude Code n'attend plus",
                 _ when gaveUp => "service arrêté, question posée sur le PC",
+                _ when nobodyThere.IsCancellationRequested => "plus d'écran sur un autre appareil, question posée sur le PC",
                 _ => "pas de réponse à temps, question posée sur le PC",
             });
 
