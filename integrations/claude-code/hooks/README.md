@@ -17,12 +17,14 @@ If Edge Hub is stopped, if no screen is open and visible on another device than 
 The hooks' token sits in a file every agent on the PC can read, so it only lets a caller on the PC post to `/hooks/claude/*`. Answering a request needs the tablet's own token. Otherwise an agent could approve its own request:
 
 - the PC keeps only a hash of the tablet's token. The token itself is shown once, by `--new-token` and outside Claude Code, and then lives only in the tablet's cookie: never in a config file, a log or a Claude Code session;
-- Allow and Refuse are refused when they come from one of the PC's own addresses, or from a network of its virtual adapters (WSL, Hyper-V, Docker): the tablet is never the PC. « Répondre sur le PC » is accepted from anywhere: it only hands the question back;
+- Allow and Refuse are refused when they come from one of the PC's own addresses, or from a network of its virtual adapters (WSL, Hyper-V, Docker): the tablet is never the PC. The address is the connection's own: a proxy header (`X-Forwarded-For`) is never read, even with `ASPNETCORE_FORWARDEDHEADERS_ENABLED`. « Répondre sur le PC » is accepted from anywhere: it only hands the question back;
 - `ClaudeCode:TabletAddresses` can name the tablet's address (a fixed address set on the router): then only it may Allow or Refuse, and only its screen makes a request wait;
 - the service refuses to start when the two hashes are the same, and a hook coming from another device is answered 404;
 - the tokens, the rules and the tablet's addresses are read once, when the service starts, and the screen's files are served from the service's own assembly: a settings file or a page changed while it runs, by an agent say, changes nothing until it is built and started again. A request that would change the service's own folder is sensitive.
 
 **Firewall.** Open the port for the home network only. A rule for the « Private » profile also opens it to every other network in that profile, such as a VPN like Tailscale, whose devices would all count as « another device »: limit the rule to the local subnet, or set `ClaudeCode:TabletAddresses`.
+
+**Set `ClaudeCode:TabletAddresses` when you can.** A screen opened on the PC with `?k=` leaves the tablet's token in that browser, where a program of the PC could read it and answer through another device of the network; a virtual machine bridged to the home network has an address of its own. With the tablet's address set, neither can decide. One limit: a Hyper-V external switch (or WSL in bridged mode) puts the PC's home network adapter among the virtual ones, so that the whole home network counts as the PC and the tablet cannot decide at all.
 
 ## What Edge Hub receives and keeps
 
@@ -35,16 +37,24 @@ Every hook sends the session id, the path of its transcript and the working fold
 
 ## Sensitive requests
 
-The tablet cannot allow a request whose card is red: it only offers to refuse or to answer on the PC. A command is sensitive when, once its quotes are removed, its line continuations joined and its dashes made plain, it matches a rule of `ClaudeCode:SensitiveCommands`. The default rules: `git push --force` (and `-f`, `--force-with-lease`, `+branch`), `git push --mirror`, `--delete` or `:branch`, `git reset --hard`, `git clean -f`, and recursive deletes (`rm -r`, `Remove-Item -Recurse`, `del /s`, `rmdir /s`, `Get-ChildItem -Recurse | Remove-Item`, `robocopy /MIR`, `find -delete`). Git's abbreviations (`--ha`) count. A list in the settings replaces these rules.
+The tablet cannot allow a request whose card is red: it only offers to refuse or to answer on the PC.
+
+**A command is only allowed from the tablet when it can be read at a glance.** A shell can hide what runs behind a single sign: an escape (``--f`orce``, `g^it`, `g\it`), a variable (`$f`), a wildcard (`.gi?/config`), a sub-expression, a typographic quote. So a command that holds any of `` ` `` `^` `$` `%` `(` `)` `{` `}` `[` `]` `*` `?` `<` `!`, a lone `&`, typographic quotes, or `\` outside PowerShell (an escape in Bash and cmd) is red, and the card names the signs. `&&`, `||`, `;`, `|`, `>` and `2>&1` stay readable. A commit whose message is built with `$(cat <<'EOF' …)`, a command that reads `$env:…`, or one with `*.cs` is then answered on the PC.
+
+Once readable, a command is also sensitive when, its quotes removed, its line continuations joined, its dashes made plain and its commas read as spaces, it matches a rule of `ClaudeCode:SensitiveCommands`. The default rules: `git push --force` (and `-f`, `--force-with-lease`, `+branch`), `git push --mirror`, `--delete` or `:branch`, `git reset --hard`, `git clean -f`, `git checkout -- .`, `git restore` (but `--staged` alone), `git branch -D` or `-f`, `git stash drop` or `clear`, the commands that rewrite history (`reflog expire`, `gc --prune`, `update-ref -d`, `filter-branch`, `filter-repo`), and recursive deletes (`rm -r`, `Remove-Item -Recurse`, `del /s`, `rmdir /s`, `Get-ChildItem -Recurse | Remove-Item`, `robocopy /MIR`, `find -delete`, `rimraf`). Git's abbreviations (`--ha`) count. A list in the settings replaces these rules.
 
 Whatever the list, a request is also sensitive when it:
 
-- touches a `.git`, `.claude`, `.vscode` or `.husky` folder (also through a short name such as `GIT~1`), or the Edge Hub service's own folder;
-- reaches outside the working folder: an absolute path elsewhere, `..` going up, `~`, `cd` elsewhere, a variable such as `%USERPROFILE%`, `$env:APPDATA` or `$PROFILE`;
-- comes from a session whose folder is a drive's root, your profile or one of its parents, or a `.git` folder;
-- touches the registry, runs an encoded command (`-EncodedCommand`) or a text as code (`Invoke-Expression`), holds invisible characters, or runs outside Claude Code's sandbox (`dangerouslyDisableSandbox`).
+- touches a `.git`, `.claude`, `.vscode` or `.husky` folder (also through a short name such as `GIT~1`), the Edge Hub service's own folder, or a file the service is built with (`Directory.Build.props`, `global.json`, `NuGet.config`… in its folder or above);
+- changes git's configuration (`git config` but `--get` and `--list`, `git -c`), defines an alias (`Set-Alias`, `alias`, `doskey`), or settings kept outside the project (`setx`, `user-secrets`, `ASPNETCORE_…`, `DOTNET_…`, the service's `ClaudeCode`, `Security` and `Server` sections);
+- pipes into a command that writes, moves, deletes or runs (`… | Set-Content`, `| xargs`, `| tee`): the files it touches are not on the card;
+- reaches outside the working folder: an absolute path elsewhere (`C:\…`, `\\server\…`, `//server/…`), `..` going up, `~`, `cd` elsewhere (each `cd` read from where the previous one led), a variable such as `%USERPROFILE%`;
+- comes from a session whose folder is not a full path, is a drive's root, your profile or one of its parents, or a `.git` folder;
+- touches the registry (`regedit` too), runs an encoded command (`-EncodedCommand`, `/enc`) or a text as code (`Invoke-Expression`), holds invisible characters (or blank-looking ones such as U+3164), or runs outside Claude Code's sandbox (`dangerouslyDisableSandbox`).
 
-In doubt (a path it cannot read, an input too long to show whole), a request is sensitive. A few ordinary commands come out sensitive too, such as a search for a text that looks like a path (`rg "/api/x"`): the card is then red, and the request is allowed on the PC.
+Another tool than Claude Code's own (an MCP server's) is judged on every text of its input: a word without spaces is read as a path.
+
+In doubt (a path it cannot read, an input too long to show whole), a request is sensitive. Ordinary commands come out sensitive too, such as a search for a text that looks like a path (`rg "/api/x"`) or a commit message with a parenthesis: the card is then red, and the request is allowed on the PC. A session opened in a wide folder that is not your profile (`Documents`) takes it whole as its project.
 
 ## Timeouts
 

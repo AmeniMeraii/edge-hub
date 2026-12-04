@@ -32,6 +32,30 @@ public sealed partial class SensitiveRules
     public const string Obscured = "commande encodée ou évaluée, illisible sur la tablette";
     public const string NoSandbox = "hors du bac à sable de Claude Code";
     public const string Hidden = "caractères invisibles";
+    public const string Unreadable = "à lire sur le PC";
+    public const string GitSettings = "change la configuration de git";
+    public const string Alias = "définit un alias";
+    public const string Settings = "change des réglages du système ou d'un service";
+    public const string Piped = "fichiers choisis par la commande elle-même";
+
+    /// <summary>
+    /// The signs a command may not hold to be allowed from the tablet, whatever the shell: variables, escapes, wildcards,
+    /// sub-expressions, blocks, input redirections, a lone <c>&amp;</c>. With them, what runs is not what the card shows.
+    /// </summary>
+    private const string SignsToReadOnThePc = "`^$%(){}[]*?<!&";
+
+    /// <summary>Files that MSBuild, the SDK or NuGet read from the folders above a project: they change how it is built.</summary>
+    private static readonly HashSet<string> BuildFiles = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Directory.Build.props", "Directory.Build.targets", "Directory.Build.rsp", "Directory.Packages.props",
+        "Directory.Solution.props", "Directory.Solution.targets", "global.json", "NuGet.config",
+    };
+
+    /// <summary>The tools whose input Claude Code describes: the others (an MCP server's…) are judged on every text.</summary>
+    private static readonly HashSet<string> KnownTools = new(StringComparer.Ordinal)
+    {
+        "Bash", "PowerShell", "Write", "Edit", "MultiEdit", "NotebookEdit", "Read",
+    };
 
     private static readonly TimeSpan MatchTimeout = TimeSpan.FromMilliseconds(200);
 
@@ -65,7 +89,13 @@ public sealed partial class SensitiveRules
         new(@"\b(?:rm|remove-item|ri|rmdir|rd|del|erase)\b[^|;&\n]*\s(?:-r|--r|-(?-i:[dfiv]+[rR]))", "suppression récursive"),
         new(@"\b(?:del|erase|rmdir|rd)\b[^|;&\n]*\s/(?:[a-z]+/)*s(?:/[a-z]+)*(?=\s|$)", "suppression récursive"),
         new(@"\b(?:gci|ls|dir|get-childitem)\b[^;&\n]*\s-r\w*[^;&\n]*\|\s*(?:rm|ri|del|erase|rd|rmdir|remove-item)\b", "suppression récursive"),
-        new(@"\brobocopy\b[^|;&\n]*\s/(?:mir|purge)\b|\bfind\b[^|;&\n]*\s-delete\b|\bDirectory\]::Delete\b|\bshutil\.rmtree\b", "suppression récursive"),
+        new(@"\brobocopy\b[^|;&\n]*\s/(?:mir|purge)\b|\bfind\b[^|;&\n]*\s-delete\b|\bDirectory\]::Delete\b|\bshutil\.rmtree\b|\brimraf\b", "suppression récursive"),
+        // git checkout -- . and git restore throw away changes as reset --hard does; restore --staged only unstages.
+        new(@"\bgit\b[^|;&\n]*\scheckout\b[^|;&\n]*\s(?:--(?=\s)|\.(?=\s|$)|-f(?=\s|$)|--force\b)", "efface des modifications"),
+        new(@"\bgit\b[^|;&\n]*\srestore\b(?![^|;&\n]*\s(?:--staged\b|(?-i:-S)(?=\s)))|\bgit\b[^|;&\n]*\srestore\b[^|;&\n]*\s(?:--worktree\b|(?-i:-W)(?=\s))", "efface des modifications"),
+        new(@"\bgit\b[^|;&\n]*\sbranch\b[^|;&\n]*\s(?:(?-i:-[a-zA-Z]*[DMC])(?=\s|$)|-f(?=\s|$)|--force\b)", "supprime ou écrase une branche"),
+        new(@"\bgit\b[^|;&\n]*\sstash\s+(?:drop|clear)\b", "supprime du travail mis de côté"),
+        new(@"\bgit\b[^|;&\n]*\s(?:reflog\s+(?:expire|delete)\b|gc\b[^|;&\n]*\s--prune\b|update-ref\s+-d\b|filter-branch\b|filter-repo\b)", "réécrit l'historique"),
     ];
 
     private readonly (Regex Pattern, string Reason)[] _rules;
@@ -112,8 +142,11 @@ public sealed partial class SensitiveRules
         foreach (char c in text)
         {
             UnicodeCategory category = CharUnicodeInfo.GetUnicodeCategory(c);
-            // The zero-width joiner holds emojis together; tabs and line breaks show.
-            if ((category == UnicodeCategory.Format && c != '\u200D') || (category == UnicodeCategory.Control && c is not ('\t' or '\n' or '\r')))
+            // The zero-width joiner holds emojis together; tabs and line breaks show. The Hangul fillers and the blank
+            // Braille pattern are letters or symbols that show as nothing.
+            if ((category == UnicodeCategory.Format && c != '\u200D')
+                || (category == UnicodeCategory.Control && c is not ('\t' or '\n' or '\r'))
+                || c is '\u115F' or '\u1160' or '\u3164' or '\uFFA0' or '\u2800')
             {
                 return true;
             }
@@ -122,12 +155,11 @@ public sealed partial class SensitiveRules
         return false;
     }
 
-    /// <param name="toolName">The tool Claude Code asks for; not needed to judge, the input says it all.</param>
+    /// <param name="toolName">The tool Claude Code asks for: PowerShell reads <c>\</c> as a folder separator, the others as an escape.</param>
     /// <param name="toolInput">The tool's input: its <c>command</c>, the file it writes, or anything else.</param>
     /// <param name="cwd">The session's folder, taken as the project's folder.</param>
     public Sensitivity Check(string? toolName, JsonElement? toolInput, string? cwd)
     {
-        _ = toolName;
         var reasons = new List<string>();
         string? project = CheckProject(cwd, reasons);
 
@@ -135,7 +167,7 @@ public sealed partial class SensitiveRules
         string[] files = FileFields.Select(field => Text(toolInput, field)).OfType<string>().ToArray();
         if (command is not null)
         {
-            CheckCommand(command, project, reasons);
+            CheckCommand(command, string.Equals(toolName, "PowerShell", StringComparison.OrdinalIgnoreCase), project, reasons);
         }
 
         foreach (string file in files)
@@ -148,9 +180,10 @@ public sealed partial class SensitiveRules
             CheckPath(file, project, reasons);
         }
 
-        if (command is null && files.Length == 0 && toolInput is { } other)
+        if ((toolName is null || !KnownTools.Contains(toolName)) && toolInput is { } other)
         {
-            // Another tool (an MCP server's…): every text it holds that names a path is judged like a file.
+            // Another tool (an MCP server's…): every text it holds that may name a path is judged like a file, whatever
+            // its field: a word without spaces (.claude/settings.json), or a path that leads elsewhere.
             foreach (string text in Texts(other, depth: 0))
             {
                 if (HasHiddenCharacters(text))
@@ -158,7 +191,8 @@ public sealed partial class SensitiveRules
                     reasons.Add(Hidden);
                 }
 
-                if (AsPath(text) is not null || text.StartsWith('~'))
+                bool oneWord = !text.Any(char.IsWhiteSpace) && !text.Contains("://", StringComparison.Ordinal);
+                if (oneWord || AsPath(text) is not null || text.StartsWith('~'))
                 {
                     CheckPath(text, project, reasons);
                 }
@@ -186,7 +220,8 @@ public sealed partial class SensitiveRules
     /// <summary>The project's full path, or null when the session's folder cannot be one; the reason goes to the list.</summary>
     private string? CheckProject(string? cwd, List<string> reasons)
     {
-        if (string.IsNullOrWhiteSpace(cwd) || ProjectPaths.Full(cwd, cwd) is not { } project)
+        // A folder that is not a full path (C:, repo\x) would be read from the service's own folder.
+        if (string.IsNullOrWhiteSpace(cwd) || !Path.IsPathFullyQualified(cwd) || ProjectPaths.Full(cwd, cwd) is not { } project)
         {
             reasons.Add(NoProject);
             return null;
@@ -210,14 +245,39 @@ public sealed partial class SensitiveRules
         return project;
     }
 
-    private void CheckCommand(string command, string? project, List<string> reasons)
+    private void CheckCommand(string command, bool powerShell, string? project, List<string> reasons)
     {
         if (HasHiddenCharacters(command))
         {
             reasons.Add(Hidden);
         }
 
+        if (SignsToRead(command, powerShell) is { } signs)
+        {
+            reasons.Add($"{Unreadable} : {signs}");
+        }
+
         string plain = Plain(command);
+        if (GitSettingsWord().IsMatch(plain))
+        {
+            reasons.Add(GitSettings);
+        }
+
+        if (AliasWord().IsMatch(plain))
+        {
+            reasons.Add(Alias);
+        }
+
+        if (SettingsWord().IsMatch(plain))
+        {
+            reasons.Add(Settings);
+        }
+
+        if (PipedWriter().IsMatch(plain))
+        {
+            reasons.Add(Piped);
+        }
+
         foreach ((Regex pattern, string reason) in _rules)
         {
             try
@@ -264,6 +324,10 @@ public sealed partial class SensitiveRules
             reasons.Add(Outside);
         }
 
+        // Each cd is read from where the previous one led (cd src; cd EdgeHub reaches src\EdgeHub), and a relative path
+        // of the command from every folder it may run in. A path that may lead elsewhere is read from the project: from
+        // there, ..\ goes furthest.
+        var folders = new List<string> { project };
         foreach (Match cd in ChangeFolder().Matches(plain))
         {
             string target = cd.Groups["target"].Value.Trim();
@@ -272,9 +336,9 @@ public sealed partial class SensitiveRules
                 // cd alone is the home folder in Bash; cd - the previous one; / and \ a drive's root.
                 reasons.Add(Outside);
             }
-            else
+            else if (CheckPath(target, project, reasons, from: folders[^1]) is { } reached)
             {
-                CheckPath(target, project, reasons);
+                folders.Add(reached);
             }
         }
 
@@ -286,38 +350,70 @@ public sealed partial class SensitiveRules
                 {
                     CheckPath(candidate, project, reasons);
                 }
-                else if (_service is not null && ProjectPaths.IsInside(_service, project) && candidate.IndexOfAny(['/', '\\']) >= 0
-                    && !candidate.Contains("://", StringComparison.Ordinal)
-                    && ProjectPaths.Full(candidate, project) is { } full && ProjectPaths.IsInside(full, _service))
+                else if (_service is not null && !candidate.Contains("://", StringComparison.Ordinal)
+                    && folders.Any(folder => ProjectPaths.Full(candidate, folder) is { } full
+                        && ((candidate.IndexOfAny(['/', '\\']) >= 0 && ProjectPaths.IsInside(full, _service)) || IsBuildFileOfTheService(full))))
                 {
-                    // A relative path from a folder that holds the service, such as src/EdgeHub/appsettings.json.
+                    // A relative path that reaches the service (src/EdgeHub/appsettings.json), or a file it is built with.
                     reasons.Add(Service);
                 }
             }
         }
     }
 
-    /// <summary>Judges one path read from the project: outside it, in the service, in a protected folder, or abridged.</summary>
-    private void CheckPath(string path, string? project, List<string> reasons)
+    /// <summary>
+    /// Judges one path read from <paramref name="from"/> (the project by default): outside the project, in the service
+    /// or one of the files it is built with, in a protected folder, or abridged. Returns its full path when it is in the project.
+    /// </summary>
+    private string? CheckPath(string path, string? project, List<string> reasons, string? from = null)
     {
         if (project is null)
         {
             // The reason is already given: no project, or one too wide.
-            return;
+            return null;
         }
 
-        if (path.StartsWith('~') || ProjectPaths.Full(AsPath(path) ?? path, project) is not { } full || !ProjectPaths.IsInside(full, project))
+        if (path.StartsWith('~') || ProjectPaths.Full(AsPath(path) ?? path, from ?? project) is not { } full || !ProjectPaths.IsInside(full, project))
         {
             reasons.Add(Outside);
-            return;
+            return null;
         }
 
-        if (_service is not null && ProjectPaths.IsInside(full, _service))
+        if (_service is not null && (ProjectPaths.IsInside(full, _service) || IsBuildFileOfTheService(full)))
         {
             reasons.Add(Service);
         }
 
         CheckSegments(full, reasons);
+        return full;
+    }
+
+    /// <summary>A file such as Directory.Build.props in the service's folder or one above it: the service is built with it.</summary>
+    private bool IsBuildFileOfTheService(string fullPath) =>
+        _service is not null
+        && BuildFiles.Contains(Path.GetFileName(fullPath))
+        && Path.GetDirectoryName(fullPath) is { } folder
+        && ProjectPaths.IsInside(_service, folder);
+
+    /// <summary>
+    /// The signs of <see cref="SignsToReadOnThePc"/> the command holds, and its typographic quotes (PowerShell takes them
+    /// for quotes), or null. Bash and cmd read <c>\</c> as an escape; <c>&amp;&amp;</c> and <c>2&gt;&amp;1</c> stay readable.
+    /// </summary>
+    private static string? SignsToRead(string command, bool powerShell)
+    {
+        var signs = new List<char>();
+        foreach (char c in ReadableAmpersands().Replace(command, " "))
+        {
+            bool unreadable = SignsToReadOnThePc.Contains(c, StringComparison.Ordinal)
+                || c is >= '\u2018' and <= '\u201F'
+                || (c == '\\' && !powerShell);
+            if (unreadable && !signs.Contains(c))
+            {
+                signs.Add(c);
+            }
+        }
+
+        return signs.Count == 0 ? null : string.Join(' ', signs);
     }
 
     /// <summary>A protected folder or a short name anywhere in the path. Windows ignores a final dot and reads a stream (<c>::$…</c>) as its file.</summary>
@@ -339,7 +435,10 @@ public sealed partial class SensitiveRules
 
     private static string InFolder(string name) => $"touche au dossier {name.ToLowerInvariant()}";
 
-    /// <summary>The command as the rules read it: no quotes, line continuations joined, plain dashes.</summary>
+    /// <summary>
+    /// The command as the rules read it: no quotes, line continuations joined, plain dashes, and commas between words
+    /// (PowerShell passes <c>push,--force</c> as two arguments).
+    /// </summary>
     private static string Plain(string command)
     {
         string joined = LineContinuation().Replace(command, " ");
@@ -351,7 +450,12 @@ public sealed partial class SensitiveRules
                 continue;
             }
 
-            plain.Append(c is >= '\u2010' and <= '\u2015' or '\u2212' ? '-' : c);
+            plain.Append(c switch
+            {
+                >= '\u2010' and <= '\u2015' or '\u2212' => '-',
+                ',' => ' ',
+                _ => c,
+            });
         }
 
         return plain.ToString();
@@ -392,8 +496,8 @@ public sealed partial class SensitiveRules
             return $"{drive.Groups["drive"].Value}:\\{drive.Groups["rest"].Value}";
         }
 
-        // C:\x, C:x (the current folder of drive C), \\server\share, ..\x, \x (the root of the drive).
-        if (DriveWord().IsMatch(word) || word.StartsWith('\\') || UpFolder().IsMatch(word))
+        // C:\x, C:x (the current folder of drive C), \\server\share and //server/share, ..\x, \x (the root of the drive).
+        if (DriveWord().IsMatch(word) || word.StartsWith('\\') || UncSlashes().IsMatch(word) || UpFolder().IsMatch(word))
         {
             return word;
         }
@@ -461,11 +565,35 @@ public sealed partial class SensitiveRules
     [GeneratedRegex(@"~\d+$")]
     private static partial Regex ShortNameSegment();
 
-    [GeneratedRegex(@"\b(?:HKCU|HKLM|HKCR|HKU|HKCC)(?::|\\)|\bRegistry::|\breg(?:\.exe)?\s+(?:add|delete|import|copy|restore|load)\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\b(?:HKCU|HKLM|HKCR|HKU|HKCC)(?::|\\)|\bRegistry::|\breg(?:\.exe)?\s+(?:add|delete|import|copy|restore|load)\b|\bregedit(?:\.exe)?\b", RegexOptions.IgnoreCase)]
     private static partial Regex RegistryWord();
 
-    [GeneratedRegex(@"\b(?:powershell|pwsh)(?:\.exe)?\b[^|;&\n]*\s-(?:e|ec|en\w*)(?=\s)|\b(?:invoke-expression|iex)\b", RegexOptions.IgnoreCase)]
+    // PowerShell takes -enc as well as /enc, and Start-Process passes '-enc','…' as two arguments.
+    [GeneratedRegex(@"\b(?:powershell|pwsh)(?:\.exe)?\b[^|;&\n]*\s[-/](?:e|ec|en\w*)(?=\s)|\b(?:invoke-expression|iex)\b", RegexOptions.IgnoreCase)]
     private static partial Regex ObscuredCommand();
+
+    /// <summary>git config that writes (core.hooksPath, core.fsmonitor run programs later), and git -c name=value.</summary>
+    [GeneratedRegex(@"\bgit\b[^|;&\n]*\sconfig\b(?![^|;&\n]*\s(?:--get\S*|--list|-l)(?=\s|$))|\bgit\b[^|;&\n]*\s-c\s+\S+=", RegexOptions.IgnoreCase)]
+    private static partial Regex GitSettingsWord();
+
+    /// <summary>A name given to another command: the card would show the name, not what runs.</summary>
+    [GeneratedRegex(@"\b(?:set-alias|new-alias|sal|nal|doskey)\b|(?:^|[;&|\n])\s*alias\s", RegexOptions.IgnoreCase)]
+    private static partial Regex AliasWord();
+
+    /// <summary>Settings kept outside any file of the project: environment variables, user secrets, the service's sections.</summary>
+    [GeneratedRegex(@"\bsetx\b|\buser-secrets\b|\b(?:ASPNETCORE|DOTNET)_\w+|\b(?:ClaudeCode|Security|Server)(?:__|:)\w", RegexOptions.IgnoreCase)]
+    private static partial Regex SettingsWord();
+
+    /// <summary>A pipeline into a command that writes, moves, deletes or runs: the files it touches are not on the card.</summary>
+    [GeneratedRegex(@"\|\s*(?:set-content|sc|add-content|ac|out-file|clear-content|clc|rename-item|rni|ren|move-item|mi|move|mv|copy-item|cpi|copy|cp|remove-item|ri|rm|del|erase|rd|rmdir|xargs|tee|tee-object|set-itemproperty|sp|invoke-item|ii|foreach-object|foreach|start-process|saps|start|new-item|ni)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex PipedWriter();
+
+    /// <summary>The ampersands a reader takes in at a glance: <c>&amp;&amp;</c>, and redirections such as <c>2&gt;&amp;1</c> or <c>&amp;&gt;</c>.</summary>
+    [GeneratedRegex(@"&&|\d?>&\d|&>")]
+    private static partial Regex ReadableAmpersands();
+
+    [GeneratedRegex(@"^//[^/]")]
+    private static partial Regex UncSlashes();
 
     /// <summary>A change of folder at the start of a command, and its target if any.</summary>
     [GeneratedRegex(@"(?:^|[;&|(\n{])\s*(?:cd|chdir|pushd|sl|set-location|push-location)(?=\s|$|[;&|)])(?:[ \t]+(?<target>[^\s;&|)]+))?", RegexOptions.IgnoreCase)]

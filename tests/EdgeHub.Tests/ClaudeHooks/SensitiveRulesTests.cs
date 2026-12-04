@@ -75,12 +75,75 @@ public sealed class SensitiveRulesTests
     [InlineData("iex (Get-Content run.ps1 -Raw)")]
     [InlineData("echo \u202Ehcetirw")]
     [InlineData("git push origin\u200B main")]
+    // Found in the second review: commands made of plain words only.
+    [InlineData("powershell /enc ZQBjAGgAbwAgAGgAaQA=")]
+    [InlineData("Start-Process powershell -ArgumentList '-enc','ZQBjAGgAbwA='")]
+    [InlineData("Start-Process git -ArgumentList push,--force")]
+    [InlineData("regedit /s run.reg")]
+    [InlineData("git checkout -- .")]
+    [InlineData("git checkout .")]
+    [InlineData("git restore --staged --worktree .")]
+    [InlineData("git restore src")]
+    [InlineData("npx rimraf src")]
+    [InlineData("git branch -D old")]
+    [InlineData("git branch -f main HEAD~3")]
+    [InlineData("git checkout -f")]
+    [InlineData("git reflog expire --expire=now --all")]
+    [InlineData("git gc --prune=now")]
+    [InlineData("git update-ref -d refs/heads/main")]
+    [InlineData("git filter-repo --path src")]
+    [InlineData("git stash drop")]
+    [InlineData("git stash clear")]
+    [InlineData("git config core.hooksPath tools/hooks")]
+    [InlineData("git config core.fsmonitor tools/fsmon.cmd")]
+    [InlineData("git -c core.hooksPath=tools/hooks commit")]
+    [InlineData("Set-Alias zap Remove-Item; zap src -Recurse")]
+    [InlineData("alias zap='rm -f'; zap notes.txt")]
+    [InlineData("setx ASPNETCORE_FORWARDEDHEADERS_ENABLED true")]
+    [InlineData("setx ClaudeCode__SensitiveCommands__0__Pattern x")]
+    [InlineData("dotnet user-secrets set --id edgehub-service ClaudeCode:HookTokenHash 00")]
+    [InlineData("gci -Recurse -Filter appsettings.json | Set-Content -Value x")]
+    [InlineData("git ls-files | xargs rm")]
+    [InlineData("echo \u3164")]
+    [InlineData("git push origin\u2800main")]
     public void A_risky_command_is_sensitive(string command)
     {
         Sensitivity check = Command(command);
 
         Assert.True(check.IsSensitive);
         Assert.False(string.IsNullOrWhiteSpace(check.Reason));
+    }
+
+    [Theory]
+    [InlineData("PowerShell", "git push --f`orce origin main", "`")]
+    [InlineData("PowerShell", "g`it push --force", "`")]
+    [InlineData("PowerShell", "git push origin main \u2018--force\u2019", "\u2018")]
+    [InlineData("PowerShell", "git push origin \u201C+main\u201D", "\u201C")]
+    [InlineData("PowerShell", "$f='--force'; git push origin main $f", "$")]
+    [InlineData("PowerShell", "$p=@{Recurse=$true}; Remove-Item src @p", "$")]
+    [InlineData("PowerShell", "(Get-Item src).Delete($true)", "(")]
+    [InlineData("PowerShell", "gci src -Recurse -File | % { $_.Delete() }", "%")]
+    [InlineData("PowerShell", "Add-Content .gi?/config core", "?")]
+    [InlineData("PowerShell", "Set-Content src/*/appsettings.json x", "*")]
+    [InlineData("PowerShell", "Set-Content .[c]laude/settings.json x", "[")]
+    [InlineData("PowerShell", "Remove-Item $PWD/../other/notes.txt", "$")]
+    [InlineData("PowerShell", "cmd /c g^it push --force", "^")]
+    [InlineData("PowerShell", @"& .\tools\run.ps1", "&")]
+    [InlineData("PowerShell", "git log --format=%H%n -3", "%")]
+    [InlineData("PowerShell", "Get-Content < notes.txt", "<")]
+    [InlineData("PowerShell", "cmd /v:on /c set f=--force&& git push origin !f!", "!")]
+    [InlineData("PowerShell", "$env:ASPNETCORE_ENVIRONMENT=\"Testing\"; dotnet test", "$")]
+    [InlineData("Bash", @"g\it push --force", @"\")]
+    [InlineData("Bash", @"git push --f\orce", @"\")]
+    [InlineData("Bash", @"git push $'\x2d-force'", "$")]
+    [InlineData("Bash", "git commit -m \"$(cat <<'EOF'\nfix: notes\nEOF\n)\"", "$")]
+    public void A_sign_the_tablet_cannot_read_at_a_glance_makes_a_command_sensitive(string tool, string command, string sign)
+    {
+        Sensitivity check = Command(command, tool);
+
+        Assert.True(check.IsSensitive);
+        Assert.Contains($"{SensitiveRules.Unreadable} : ", check.Reason, StringComparison.Ordinal);
+        Assert.Contains(sign, check.Reason, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -95,9 +158,17 @@ public sealed class SensitiveRulesTests
     [InlineData("rm -f notes.txt")]
     [InlineData("del /q old.txt")]
     [InlineData("dotnet test 2>/dev/null")]
-    [InlineData("git log --format=%H%n -3")]
-    [InlineData("$env:ASPNETCORE_ENVIRONMENT=\"Testing\"; dotnet test")]
-    [InlineData("cat $PWD/README.md")]
+    [InlineData("cd src && dotnet build 2>&1 | tail -20")]
+    [InlineData("git commit -m \"fix: résumé des notes\"")]
+    [InlineData("git add -A && git commit -m \"docs: notes\"")]
+    [InlineData("git status; git log -3")]
+    [InlineData("git config --get user.name")]
+    [InlineData("git restore --staged README.md")]
+    [InlineData("git branch -d merged")]
+    [InlineData("git stash list")]
+    [InlineData("npm install @types/node")]
+    [InlineData(@"Get-Content src\README.md")]
+    [InlineData("dotnet test > results.txt")]
     [InlineData(@"type src\..\README.md")]
     [InlineData("git diff HEAD~1")]
     [InlineData("git push --follow-tags")]
@@ -115,6 +186,16 @@ public sealed class SensitiveRulesTests
     public void An_ordinary_command_in_the_project_is_not(string command)
     {
         Assert.False(Command(command).IsSensitive);
+    }
+
+    [Theory]
+    [InlineData("git push origin main")]
+    [InlineData("cd src && npm test 2>&1 | tail -5")]
+    [InlineData("git commit -m 'fix: notes'")]
+    [InlineData("ls -la src/components")]
+    public void An_ordinary_bash_command_in_the_project_is_not(string command)
+    {
+        Assert.False(Command(command, tool: "Bash").IsSensitive);
     }
 
     [Theory]
@@ -145,6 +226,7 @@ public sealed class SensitiveRulesTests
     [InlineData("[Environment]::GetFolderPath('Desktop')")]
     [InlineData("scp notes.txt backup@nas:C:/Users/demo/notes.txt")]
     [InlineData(@"robocopy src log:D:\copies")]
+    [InlineData("cp run.cmd //nas/share/run.cmd")]
     public void A_command_reaching_outside_the_project_is_sensitive(string command)
     {
         Sensitivity check = Command(command, tool: "Bash");
@@ -189,6 +271,7 @@ public sealed class SensitiveRulesTests
     [InlineData(@"C:\Users", @"demo\.ssh\config")]
     [InlineData(@"C:\", @"Users\demo\notes.txt")]
     [InlineData(@"C:\Users\demo\repo\bookshelf\.git", @"hooks\pre-commit")]
+    [InlineData(@"\\?\C:\Users\demo", "notes.txt")]
     public void A_session_folder_too_wide_or_in_git_makes_everything_sensitive(string cwd, string file)
     {
         Assert.True(Rules.Check("Write", Input(new { file_path = file, content = "x" }), cwd).IsSensitive);
@@ -218,9 +301,32 @@ public sealed class SensitiveRulesTests
     [InlineData(EdgeHubRepo, "dotnet test", false)]
     [InlineData(EdgeHubRepo, "git push origin phase-4c", false)]
     [InlineData(Service, "dotnet build", true)]
+    [InlineData(EdgeHubRepo, "cd src; cd EdgeHub; Set-Content appsettings.Local.json x", true)]
+    [InlineData(EdgeHubRepo, "cd src; Set-Content EdgeHub/appsettings.json x", true)]
+    [InlineData(EdgeHubRepo, "Set-Content Directory.Build.props x", true)]
+    [InlineData(EdgeHubRepo, "cd tests; dotnet test", false)]
     public void A_command_that_reaches_the_edge_hub_service_is_sensitive(string cwd, string command, bool sensitive)
     {
         Assert.Equal(sensitive, Rules.Check("PowerShell", Input(new { command }), cwd).IsSensitive);
+    }
+
+    [Theory]
+    [InlineData(EdgeHubRepo, "Directory.Build.props", true)]
+    [InlineData(EdgeHubRepo, @"src\Directory.Build.targets", true)]
+    [InlineData(EdgeHubRepo, "Directory.Packages.props", true)]
+    [InlineData(EdgeHubRepo, "global.json", true)]
+    [InlineData(EdgeHubRepo, "NuGet.config", true)]
+    [InlineData(EdgeHubRepo, @"tests\Directory.Build.props", false)]
+    [InlineData(Project, "Directory.Build.props", false)]
+    public void A_file_the_service_is_built_with_is_part_of_it(string cwd, string file, bool sensitive)
+    {
+        Sensitivity check = Rules.Check("Write", Input(new { file_path = file, content = "x" }), cwd);
+
+        Assert.Equal(sensitive, check.IsSensitive);
+        if (sensitive)
+        {
+            Assert.Equal(SensitiveRules.Service, check.Reason);
+        }
     }
 
     [Fact]
@@ -239,12 +345,24 @@ public sealed class SensitiveRulesTests
         Assert.True(Rules.Check("mcp__demo__copy", Input(new { paths = TwoPaths }), Project).IsSensitive);
         Assert.True(Rules.Check("mcp__demo__note", Input(new { text = "invisible\u2066 text" }), Project).IsSensitive);
         Assert.False(Rules.Check("mcp__demo__copy", Input(new { destination = @"C:\Users\demo\repo\bookshelf\a.txt", note = "copie" }), Project).IsSensitive);
+        // A relative path, and every field even when one is named path.
+        Assert.True(Rules.Check("mcp__fs__move_file", Input(new { source = "a.json", destination = ".claude/settings.local.json" }), Project).IsSensitive);
+        Assert.True(Rules.Check("mcp__fs__copy", Input(new { path = "a.txt", destination = @"C:\Users\demo\AppData\Roaming\x.cmd" }), Project).IsSensitive);
+        Assert.True(Rules.Check("mcp__fs__copy", Input(new { path = "a.txt", destination = "../other/b.txt" }), Project).IsSensitive);
+        Assert.False(Rules.Check("mcp__fs__copy", Input(new { path = "a.txt", destination = "src/b.txt" }), Project).IsSensitive);
     }
 
-    [Fact]
-    public void A_request_without_a_project_folder_is_sensitive()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("C:")]
+    [InlineData(@"repo\bookshelf")]
+    [InlineData(@"\repo\bookshelf")]
+    public void A_request_without_a_full_project_folder_is_sensitive(string? cwd)
     {
-        Assert.True(Rules.Check("Write", Input(new { file_path = @"C:\anywhere\file.txt" }), null).IsSensitive);
+        Sensitivity check = Rules.Check("Write", Input(new { file_path = "notes.txt" }), cwd);
+
+        Assert.True(check.IsSensitive);
+        Assert.Equal(SensitiveRules.NoProject, check.Reason);
     }
 
     [Fact]
