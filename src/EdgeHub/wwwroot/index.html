@@ -255,7 +255,9 @@ button.on { border-color: var(--accent); color: var(--accent); }
 }
 .cc-notice.show { display: flex; }
 /* Page Réunions : en haut, elle couvrirait « Bip des demandes » ; elle passe au-dessus des points et des messages. */
-body[data-page="1"] .cc-notice { top: auto; bottom: 64px; }
+body[data-page="1"] .cc-notice { top: auto; bottom: 72px; }
+/* En haut, sous le badge « PC hors ligne » quand il est là. */
+body.pc-off:not([data-page="1"]) .cc-notice { top: 44px; }
 .cc-notice.done { border-color: var(--ok); }
 .cc-notice b { font-weight: 600; }
 .cc-notices { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 13px; color: var(--muted); }
@@ -753,6 +755,8 @@ body[data-page="1"] .cc-notice { top: auto; bottom: 64px; }
     else {
       // Une pause compte quand elle commence, pas quand elle reprend après avoir été arrêtée.
       if (isBreak && remain >= dur) sendEvent("break-started");
+      // Une pause répond au rappel : son alerte s'arrête pour de bon.
+      if (isBreak) remindAlertUntil = 0;
       endAt = Date.now() + remain * 1000;
     }
     renderFocus();
@@ -834,6 +838,7 @@ body[data-page="1"] .cc-notice { top: auto; bottom: 64px; }
     cur = { t: v, start: Date.now(), lastNudge: Date.now() }; $("nowInput").value = ""; store.set("now", cur); renderNow(); tickNow();
   });
   $("nowDone").onclick = () => {
+    remindAlertUntil = 0;
     sendEvent("task-done", { task: cur.t });
     todos.push({ t: cur.t, d: true }); save();
     toast(`Bravo : « ${cur.t} » terminé en ${fmtDur(Date.now() - cur.start)}.`);
@@ -841,6 +846,7 @@ body[data-page="1"] .cc-notice { top: auto; bottom: 64px; }
     cur = null; store.set("now", null); renderNow();
   };
   $("nowSwitch").onclick = () => {
+    remindAlertUntil = 0;
     sendEvent("task-switched");
     // Je choisis moi-même la suite : ni cette tâche ni la session en cours ne reviennent toutes seules.
     if (cur.claude) dismissClaude(cur.claude);
@@ -1206,8 +1212,8 @@ body[data-page="1"] .cc-notice { top: auto; bottom: 64px; }
     if (ccCurrent()) return "alert";
     const sb = $("sport").classList;
     if (sb.contains("soon") || sb.contains("now")) return "alert";
-    // Le rappel donne l'alerte tant que rien n'y a répondu : « Terminé », « Changer de tâche » ou une pause l'arrêtent.
-    if (cur && !(isBreak && endAt) && Date.now() < remindAlertUntil) return "alert";
+    // Le rappel donne l'alerte deux minutes au plus : « Terminé », « Changer de tâche » ou une pause l'arrêtent.
+    if (Date.now() < remindAlertUntil) return "alert";
     if (Date.now() < buddyTempUntil && buddyTemp) return buddyTemp;
     if (isBreak && endAt) return "happy";
     if (claudeReading()) return "reading";
@@ -1241,9 +1247,11 @@ body[data-page="1"] .cc-notice { top: auto; bottom: 64px; }
     summary: "git push origin main", description: "Pousser la branche", sensitive: false, reason: null,
   };
   const DEMO_RISKY = { ...DEMO, id: "demo-risky", summary: "git push --force origin main", sensitive: true, reason: "push forcé" };
-  const FILE_VERBS = { Write: "écrire le fichier", Edit: "modifier le fichier", MultiEdit: "modifier le fichier", NotebookEdit: "modifier le notebook" };
+  const FILE_VERBS = { Write: "écrire le fichier", Edit: "modifier le fichier", MultiEdit: "modifier le fichier", NotebookEdit: "modifier le notebook", Read: "lire le fichier" };
   const ANSWERED = { allow: "Autorisé depuis la tablette.", deny: "Refusé depuis la tablette.", pc: "Question rendue au PC." };
   const DEMO_ANSWERED = { allow: "autorisé", deny: "refusé", pc: "rendu au PC" };
+  // Le motif que donne le PC pour une commande ou un outil que la tablette ne connaît pas (SensitiveRules.NotListed).
+  const NOT_LISTED = "hors de la liste de la tablette : ";
   let ccSound = store.get("ccSound", true);
   const renderSoundBtn = () => { $("ccSoundBtn").textContent = ccSound ? "Bip des demandes : oui" : "Bip des demandes : non"; };
   $("ccSoundBtn").onclick = () => { ccSound = !ccSound; store.set("ccSound", ccSound); renderSoundBtn(); };
@@ -1309,7 +1317,11 @@ body[data-page="1"] .cc-notice { top: auto; bottom: 64px; }
         : `veut utiliser ${card.tool} :`;
       $("ccDesc").textContent = card.description || ""; $("ccDesc").hidden = !card.description;
       $("ccCmd").textContent = card.summary; $("ccCmd").scrollTop = 0; renderCmdMore();
-      $("ccReason").textContent = card.sensitive ? `Sensible (${card.reason || "à vérifier"}) : elle ne s'autorise que dans Claude Code, sur le PC.` : "";
+      // Hors de la liste, une demande n'a rien de dangereux : la tablette ne la connaît pas, et elle se répond sur le PC.
+      const notListed = (card.reason || "").startsWith(NOT_LISTED);
+      $("ccReason").textContent = !card.sensitive ? ""
+        : notListed ? `À répondre sur le PC : « ${card.reason.slice(NOT_LISTED.length)} » n'est pas dans la liste de la tablette.`
+        : `Sensible (${card.reason || "à vérifier"}) : cette demande ne s'autorise que dans Claude Code, sur le PC.`;
       $("ccReason").hidden = !card.sensitive;
       $("ccDeny").hidden = !decides;
       $("ccAllow").hidden = !!card.sensitive || !decides;
@@ -1347,13 +1359,13 @@ body[data-page="1"] .cc-notice { top: auto; bottom: 64px; }
     cc.sending = false;
     if (status === 204) { cc.answered.add(card.id); toast(ANSWERED[verdict]); if (verdict === "allow") buddyCheer(); }
     else if (status === 404) { cc.answered.add(card.id); toast("Cette demande n'attend plus : elle a eu sa réponse ailleurs, ou son délai est passé."); }
-    else if (status === 409) toast("Demande sensible : elle ne s'autorise que sur le PC.");
+    else if (status === 409) toast("Demande sensible : cette demande ne s'autorise que sur le PC.");
     else if (status === 403) toast("Autoriser et Refuser se font depuis la tablette, pas depuis le PC.");
     else if (status === 401) toast("Jeton refusé : rouvre l'adresse complète avec ?k=");
     // Sans réponse, la décision a pu arriver quand même : la carte part au message suivant si le PC l'a reçue.
     else if (status === 0) toast(ccStale(card)
-      ? "Pas de réponse du PC : la réponse est peut-être arrivée, regarde VS Code."
-      : "Pas de réponse du PC : si la carte reste, réessaie ou réponds dans VS Code.");
+      ? "Pas de nouvelles du PC : ta réponse est peut-être arrivée, regarde VS Code."
+      : "Pas de nouvelles du PC : si la carte reste, réessaie ou réponds dans VS Code.");
     else toast("Le PC n'a pas pu prendre la réponse : réessaie, ou réponds dans VS Code.");
     renderCard(); tickBuddy(new Date());
   }
@@ -1471,6 +1483,7 @@ body[data-page="1"] .cc-notice { top: auto; bottom: 64px; }
     const silent = Date.now() - live.lastMessageAt;
     const badge = $("pcOffline");
     badge.hidden = silent <= 5000;
+    document.body.classList.toggle("pc-off", !badge.hidden);
     badge.textContent = live.refused ? "Jeton refusé : rouvre l'adresse complète avec ?k=" : "PC hors ligne";
     if (silent > 15000 && Date.now() - live.openedAt > 15000) connectLive();
   }
