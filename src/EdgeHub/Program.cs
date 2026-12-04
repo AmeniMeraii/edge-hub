@@ -70,6 +70,12 @@ builder.WebHost.ConfigureKestrel(kestrel =>
 
 builder.Services.AddEdgeHubOptions();
 
+// The tablet is told from the PC by the connection's address (ThisPc). ASPNETCORE_FORWARDEDHEADERS_ENABLED would let
+// any caller replace it with an X-Forwarded-For header, so that a program on the PC could pass for the tablet: the
+// service is never behind a proxy, and never reads one's headers.
+builder.Services.PostConfigure<Microsoft.AspNetCore.Builder.ForwardedHeadersOptions>(options =>
+    options.ForwardedHeaders = Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.None);
+
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<ISystemReadings, WindowsSystemReadings>();
 builder.Services.AddSingleton<ISystemStats, SystemStatsSampler>();

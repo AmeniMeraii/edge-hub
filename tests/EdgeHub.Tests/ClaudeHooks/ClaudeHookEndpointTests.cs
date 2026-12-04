@@ -74,6 +74,16 @@ public sealed class ClaudeHookEndpointTests(ClaudeHookEndpointTests.HookFactory 
         protected override string? Tablet => TestRemoteAddress.Tablet;
     }
 
+    /// <summary>A service that trusts proxy headers, as <c>ASPNETCORE_FORWARDEDHEADERS_ENABLED=true</c> makes it.</summary>
+    public sealed class ForwardedHeadersFactory : HookFactory
+    {
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
+            base.ConfigureWebHost(builder);
+            builder.UseSetting("FORWARDEDHEADERS_ENABLED", "true");
+        }
+    }
+
     /// <summary>Another device of the network, which is not the tablet.</summary>
     private const string OtherDevice = "192.0.2.51";
 
@@ -399,6 +409,27 @@ public sealed class ClaudeHookEndpointTests(ClaudeHookEndpointTests.HookFactory 
     }
 
     [Fact]
+    public async Task A_proxy_header_never_makes_the_pc_another_device()
+    {
+        await using var server = new ForwardedHeadersFactory();
+        await using Screen tablet = await Screen.OpenAsync(server);
+        await using (Screen forged = await Screen.OpenAsync(server, from: null, decides: false, forwardedFor: TestRemoteAddress.Tablet))
+        {
+            Assert.False((await forged.NextAsync()).GetProperty("canDecide").GetBoolean());
+        }
+
+        Task<HttpResponseMessage> hook = server.CreateClient().SendAsync(Hook("/hooks/claude/permission", Permission("mkdir forwarded")), Ct);
+        string id = (await CardAsync(server, "mkdir forwarded")).GetProperty("id").GetString()!;
+        using HttpRequestMessage allow = FromTheTablet(HttpMethod.Post, $"/api/claude/pending/{id}/allow", from: null);
+        allow.Headers.Add("X-Forwarded-For", TestRemoteAddress.Tablet);
+        using HttpResponseMessage answer = await server.CreateClient().SendAsync(allow, Ct);
+
+        Assert.Equal(HttpStatusCode.Forbidden, answer.StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, await AnswerAsync(server, id, "pc"));
+        Assert.Equal("", await EmptyAnswerAsync(hook));
+    }
+
+    [Fact]
     public async Task With_the_tablets_address_set_only_the_tablet_decides_and_makes_a_request_wait()
     {
         await using var server = new OneTabletFactory();
@@ -534,11 +565,20 @@ public sealed class ClaudeHookEndpointTests(ClaudeHookEndpointTests.HookFactory 
             _timeout = timeout;
         }
 
-        public static async Task<Screen> OpenAsync(EdgeHubFactory server, string? from = TestRemoteAddress.Tablet, bool decides = true)
+        /// <param name="server">The service.</param>
+        /// <param name="from">The screen's address; null for the PC itself.</param>
+        /// <param name="decides">Whether this screen may Allow and Refuse.</param>
+        /// <param name="forwardedFor">An <c>X-Forwarded-For</c> header the screen sends, as a proxy would.</param>
+        public static async Task<Screen> OpenAsync(EdgeHubFactory server, string? from = TestRemoteAddress.Tablet, bool decides = true, string? forwardedFor = null)
         {
             var timeout = CancellationTokenSource.CreateLinkedTokenSource(Ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(20));
             HttpRequestMessage request = FromTheTablet(HttpMethod.Get, "/api/stream", from);
+            if (forwardedFor is not null)
+            {
+                request.Headers.Add("X-Forwarded-For", forwardedFor);
+            }
+
             HttpResponseMessage response = await server.CreateClient().SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             var screen = new Screen(response, new StreamReader(await response.Content.ReadAsStreamAsync(timeout.Token)), timeout);
 
