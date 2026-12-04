@@ -71,7 +71,7 @@
 }
 * { box-sizing: border-box; margin: 0; }
 [hidden] { display: none !important; }
-html, body { height: 100%; background: var(--bg); color: var(--ink); font-family: var(--font-body); -webkit-tap-highlight-color: transparent; }
+html, body { height: 100%; background: var(--bg); color: var(--ink); font-family: var(--font-body); -webkit-tap-highlight-color: transparent; overscroll-behavior-y: none; }
 body {
   padding: max(10px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
   overflow: hidden;
@@ -272,6 +272,8 @@ button.on { border-color: var(--accent); color: var(--accent); }
   background: #2a1d10; color: var(--focus); border: 1px solid var(--focus);
   border-radius: 99px; padding: 4px 10px; font-size: 12px;
 }
+/* Une carte Claude Code occupe le haut de l'écran : le badge descend en bas. */
+.cc-card.show ~ .pc-offline { top: auto; bottom: 12px; }
 
 /* Une seule chose */
 .now { grid-area: now; justify-content: space-between; gap: 8px; }
@@ -573,7 +575,7 @@ button.on { border-color: var(--accent); color: var(--accent); }
     <div class="cc-cmd" id="ccCmd"></div>
     <div class="cc-cmd-more" id="ccCmdMore" hidden>↓ La commande continue : fais-la défiler pour tout lire.</div>
     <div class="cc-reason" id="ccReason" hidden></div>
-    <div class="cc-onpc" id="ccOnPc" hidden>Écran du PC : Autoriser et Refuser se font depuis la tablette.</div>
+    <div class="cc-onpc" id="ccOnPc" hidden>Cet écran ne peut que rendre la question au PC : Autoriser et Refuser se font depuis la tablette.</div>
     <div class="cc-actions">
       <button type="button" id="ccDeny">Refuser</button>
       <button type="button" id="ccPc">Répondre sur le PC</button>
@@ -1272,6 +1274,7 @@ button.on { border-color: var(--accent); color: var(--accent); }
     $("ccCmdMore").hidden = cmd.scrollHeight - cmd.clientHeight - cmd.scrollTop <= 2;
   }
   $("ccCmd").addEventListener("scroll", renderCmdMore);
+  window.addEventListener("resize", renderCmdMore);
   function renderCard() {
     const card = ccCurrent(), box = $("ccCard");
     box.classList.toggle("show", !!card);
@@ -1287,7 +1290,7 @@ button.on { border-color: var(--accent); color: var(--accent); }
         : `veut utiliser ${card.tool} :`;
       $("ccDesc").textContent = card.description || ""; $("ccDesc").hidden = !card.description;
       $("ccCmd").textContent = card.summary; $("ccCmd").scrollTop = 0; renderCmdMore();
-      $("ccReason").textContent = card.sensitive ? `Sensible (${card.reason || "à vérifier"}) : elle ne s'autorise que sur le PC.` : "";
+      $("ccReason").textContent = card.sensitive ? `Sensible (${card.reason || "à vérifier"}) : elle ne s'autorise que dans Claude Code, sur le PC.` : "";
       $("ccReason").hidden = !card.sensitive;
       $("ccDeny").hidden = !decides;
       $("ccAllow").hidden = !!card.sensitive || !decides;
@@ -1358,7 +1361,8 @@ button.on { border-color: var(--accent); color: var(--accent); }
     if (!Number.isNaN(pcTime)) cc.skew = Date.now() - pcTime;
     const ids = new Set(pending.map(c => c.id));
     [...cc.answered].forEach(id => { if (!ids.has(id)) cc.answered.delete(id); });
-    if (pending.some(c => !cc.heard.has(c.id) && !cc.answered.has(c.id))) softBeep();
+    if (pending.length) cc.demo = null;
+    if (live.latest && live.latest.canDecide && pending.some(c => !cc.heard.has(c.id) && !cc.answered.has(c.id))) softBeep();
     cc.heard = ids;
     // Au premier message, les nouvelles de l'heure passée vont dans la liste sans s'afficher.
     if (cc.notices === null) cc.notices = new Set(notices.map(n => n.id));
