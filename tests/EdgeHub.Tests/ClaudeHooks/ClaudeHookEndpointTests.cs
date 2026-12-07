@@ -108,6 +108,45 @@ public sealed class ClaudeHookEndpointTests(ClaudeHookEndpointTests.HookFactory 
         message = "Claude is waiting for your input",
     };
 
+    /// <summary>What a session sends after a call of a tool (<c>PostToolUse</c>), or any other hook of that session.</summary>
+    private static Dictionary<string, object?> After(string? hook, string session, string? command = null)
+    {
+        var body = new Dictionary<string, object?>
+        {
+            ["session_id"] = session,
+            ["transcript_path"] = $@"C:\Users\demo\.claude\projects\C--Users-demo-repo-bookshelf\{session}.jsonl",
+            ["cwd"] = @"C:\Users\demo\repo\bookshelf",
+            ["permission_mode"] = "default",
+        };
+        if (hook is not null)
+        {
+            body["hook_event_name"] = hook;
+        }
+
+        if (command is not null)
+        {
+            body["tool_name"] = "PowerShell";
+            body["tool_input"] = new { command, description = "Invented" };
+            body["tool_response"] = new { stdout = "done", stderr = "", interrupted = false };
+            body["tool_use_id"] = "toolu_demo";
+            body["duration_ms"] = 812;
+        }
+
+        return body;
+    }
+
+    private static async Task<HttpStatusCode> ToolAsync(EdgeHubFactory server, object body, string? token = HookToken, string? from = null)
+    {
+        using HttpResponseMessage response = await server.CreateClient().SendAsync(Hook("/hooks/claude/tool", body, token, from), Ct);
+        if (response.IsSuccessStatusCode)
+        {
+            // Always empty: any other answer could change what Claude Code does next.
+            Assert.Equal("", await response.Content.ReadAsStringAsync(Ct));
+        }
+
+        return response.StatusCode;
+    }
+
     private static HttpRequestMessage Hook(string path, object body, string? token = HookToken, string? from = null)
     {
         var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(body) };
@@ -188,7 +227,7 @@ public sealed class ClaudeHookEndpointTests(ClaudeHookEndpointTests.HookFactory 
     public async Task The_hooks_are_off_without_their_token_hash()
     {
         await using var server = new EdgeHubFactory();
-        foreach (string path in new[] { "/hooks/claude/permission", "/hooks/claude/notification", "/hooks/claude/stop" })
+        foreach (string path in new[] { "/hooks/claude/permission", "/hooks/claude/notification", "/hooks/claude/stop", "/hooks/claude/tool" })
         {
             using HttpResponseMessage response = await server.CreateClient().SendAsync(Hook(path, Permission("mkdir exports")), Ct);
             Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
@@ -341,6 +380,121 @@ public sealed class ClaudeHookEndpointTests(ClaudeHookEndpointTests.HookFactory 
         {
             await Task.Delay(20, timeout.Token);
         }
+    }
+
+    [Theory]
+    [InlineData("PostToolUse", "ran")]
+    [InlineData("PostToolUseFailure", "failed")]
+    public async Task The_card_leaves_with_no_decision_once_its_command_has_run_on_the_pc(string hookName, string name)
+    {
+        // In a terminal the question shows on the PC too, and Claude Code keeps the hook's request open after a Yes
+        // there: the end of the command is what says it was answered.
+        await using Screen tablet = await Screen.OpenAsync(factory);
+        Task<HttpResponseMessage> hook = factory.CreateClient().SendAsync(Hook("/hooks/claude/permission", Permission($"mkdir {name}-on-pc", session: $"s-{name}")), Ct);
+        await CardAsync(factory, $"mkdir {name}-on-pc");
+
+        Assert.Equal(HttpStatusCode.OK, await ToolAsync(factory, After(hookName, $"s-{name}", $"mkdir {name}-on-pc")));
+
+        Assert.Equal("", await EmptyAnswerAsync(hook.WaitAsync(TimeSpan.FromSeconds(5), Ct)));
+        Assert.False(await HasCardAsync(factory, $"mkdir {name}-on-pc"));
+    }
+
+    [Fact]
+    public async Task A_question_answered_on_the_pc_is_said_so_on_the_tablet_and_in_the_service_log()
+    {
+        await using var server = new HookFactory();
+        await using Screen tablet = await Screen.OpenAsync(server);
+        Task<HttpResponseMessage> hook = server.CreateClient().SendAsync(Hook("/hooks/claude/permission", Permission("mkdir said-so", folder: "said-demo", session: "s-said")), Ct);
+        await CardAsync(server, "mkdir said-so");
+
+        await ToolAsync(server, After("PostToolUse", "s-said", "mkdir said-so"));
+        await EmptyAnswerAsync(hook.WaitAsync(TimeSpan.FromSeconds(5), Ct));
+
+        // The tablet is not told « a besoin de toi » as after a wait that ran out.
+        JsonElement desk = await DeskAsync(server);
+        Assert.Equal(("said-demo", "AnsweredOnPc"), Assert.Single(desk.GetProperty("notices").EnumerateArray().Select(n => (n.GetProperty("session").GetString(), n.GetProperty("kind").GetString()))));
+        Assert.Contains(server.Logs.Messages, m => m.Contains("Demande d'autorisation de Claude Code (PowerShell) : répondue sur le PC", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("s-kept-command", "mkdir something-else")]
+    [InlineData("s-another-session", "mkdir kept-command")]
+    public async Task The_run_of_another_command_or_in_another_session_leaves_the_card(string session, string command)
+    {
+        await using var server = new HookFactory();
+        await using Screen tablet = await Screen.OpenAsync(server);
+        Task<HttpResponseMessage> hook = server.CreateClient().SendAsync(Hook("/hooks/claude/permission", Permission("mkdir kept-command", session: "s-kept-command")), Ct);
+        JsonElement card = await CardAsync(server, "mkdir kept-command");
+
+        Assert.Equal(HttpStatusCode.OK, await ToolAsync(server, After("PostToolUse", session, command)));
+
+        Assert.True(await HasCardAsync(server, "mkdir kept-command"));
+        Assert.False(hook.IsCompleted);
+        Assert.Equal(HttpStatusCode.NoContent, await AnswerAsync(server, card.GetProperty("id").GetString()!, "pc"));
+        await EmptyAnswerAsync(hook);
+    }
+
+    [Fact]
+    public async Task The_end_of_a_turn_takes_the_sessions_cards_away()
+    {
+        await using var server = new HookFactory();
+        await using Screen tablet = await Screen.OpenAsync(server);
+        Task<HttpResponseMessage> hook = server.CreateClient().SendAsync(Hook("/hooks/claude/permission", Permission("mkdir turn-over", session: "s-turn-over")), Ct);
+        Task<HttpResponseMessage> other = server.CreateClient().SendAsync(Hook("/hooks/claude/permission", Permission("mkdir other-turn", session: "s-still-asking")), Ct);
+        await CardAsync(server, "mkdir turn-over");
+        JsonElement kept = await CardAsync(server, "mkdir other-turn");
+
+        using HttpResponseMessage stop = await server.CreateClient().SendAsync(Hook("/hooks/claude/stop", After("Stop", "s-turn-over")), Ct);
+
+        Assert.Equal(HttpStatusCode.OK, stop.StatusCode);
+        Assert.Equal(["mkdir other-turn"], (await DeskAsync(server)).GetProperty("pending").EnumerateArray().Select(c => c.GetProperty("summary").GetString()));
+        Assert.Equal("", await EmptyAnswerAsync(hook.WaitAsync(TimeSpan.FromSeconds(5), Ct)));
+        Assert.Equal(HttpStatusCode.NoContent, await AnswerAsync(server, kept.GetProperty("id").GetString()!, "pc"));
+        await EmptyAnswerAsync(other);
+    }
+
+    [Theory]
+    [InlineData("PreToolUse")]
+    [InlineData("PermissionRequest")]
+    [InlineData("PostToolBatch")]
+    [InlineData("UserPromptSubmit")]
+    [InlineData("Notification")]
+    [InlineData("posttooluse")]
+    [InlineData(null)]
+    public async Task What_does_not_say_the_question_is_answered_never_takes_a_card_away(string? hookName)
+    {
+        // PreToolUse comes before the question, for every call of a batch: read as an answer, it would take away the
+        // cards of the calls still waiting.
+        await using var server = new HookFactory();
+        await using Screen tablet = await Screen.OpenAsync(server);
+        Task<HttpResponseMessage> hook = server.CreateClient().SendAsync(Hook("/hooks/claude/permission", Permission("mkdir still-asked", session: "s-still-asked")), Ct);
+        JsonElement card = await CardAsync(server, "mkdir still-asked");
+
+        Assert.Equal(HttpStatusCode.OK, await ToolAsync(server, After(hookName, "s-still-asked", "mkdir still-asked")));
+
+        Assert.True(await HasCardAsync(server, "mkdir still-asked"));
+        Assert.False(hook.IsCompleted);
+        Assert.Equal(HttpStatusCode.NoContent, await AnswerAsync(server, card.GetProperty("id").GetString()!, "pc"));
+        await EmptyAnswerAsync(hook);
+    }
+
+    [Theory]
+    [InlineData(null, null, HttpStatusCode.Unauthorized)]
+    [InlineData("not-the-hook-token", null, HttpStatusCode.Unauthorized)]
+    [InlineData(EdgeHubFactory.Token, null, HttpStatusCode.Unauthorized)]
+    [InlineData(HookToken, TestRemoteAddress.Tablet, HttpStatusCode.NotFound)]
+    public async Task Only_the_pc_with_the_hooks_token_takes_a_card_away(string? token, string? from, HttpStatusCode expected)
+    {
+        await using var server = new HookFactory();
+        await using Screen tablet = await Screen.OpenAsync(server);
+        Task<HttpResponseMessage> hook = server.CreateClient().SendAsync(Hook("/hooks/claude/permission", Permission("mkdir guarded", session: "s-guarded")), Ct);
+        JsonElement card = await CardAsync(server, "mkdir guarded");
+
+        Assert.Equal(expected, await ToolAsync(server, After("PostToolUse", "s-guarded", "mkdir guarded"), token, from));
+
+        Assert.True(await HasCardAsync(server, "mkdir guarded"));
+        Assert.Equal(HttpStatusCode.NoContent, await AnswerAsync(server, card.GetProperty("id").GetString()!, "pc"));
+        await EmptyAnswerAsync(hook);
     }
 
     [Fact]

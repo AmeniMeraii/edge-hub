@@ -247,7 +247,7 @@ button.on { border-color: var(--accent); color: var(--accent); }
 .cc-foot[hidden] { display: none; }
 .cc-onpc { font-size: 13px; color: var(--muted); }
 .cc-demo { color: var(--focus); margin-left: auto; }
-/* Nouvelles de Claude Code : « a besoin de toi », « a fini » */
+/* Nouvelles de Claude Code : « a besoin de toi », « a fini », « répondu sur le PC » */
 .cc-notice {
   position: fixed; top: 12px; left: 0; right: 0; margin-inline: auto; width: fit-content; max-width: min(720px, calc(100% - 24px)); z-index: 9;
   background: #1b2230; border: 1px solid var(--accent); border-radius: 12px; padding: 10px 16px; font-size: 15px;
@@ -259,6 +259,7 @@ body[data-page="1"] .cc-notice { top: auto; bottom: 72px; }
 /* En haut, sous le badge « PC hors ligne » quand il est là. */
 body.pc-off:not([data-page="1"]) .cc-notice { top: 44px; }
 .cc-notice.done { border-color: var(--ok); }
+.cc-notice.quiet { border-color: var(--muted); }
 .cc-notice b { font-weight: 600; }
 .cc-notices { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 13px; color: var(--muted); }
 .cc-notices:empty { display: none; }
@@ -1374,19 +1375,23 @@ body.pc-off:not([data-page="1"]) .cc-notice { top: 44px; }
   $("ccPc").onclick = () => answerCard("pc");
   $("ccAllow").onclick = () => answerCard("allow");
 
+  // Ce que dit une nouvelle. Une sorte que cette page ne connaît pas (service plus récent qu'elle) ne s'affiche pas.
+  const NOTICE_SAYS = { NeedsYou: " a besoin de toi", Done: " a fini", AnsweredOnPc: " : répondu sur le PC" };
   function showNotice(n) {
-    if (ccCurrent()) return;
+    if (ccCurrent() || !NOTICE_SAYS[n.kind]) return;
     const box = $("ccNotice");
-    box.replaceChildren(el("b", null, "Claude Code"), el("span", null, `${n.session} ${n.kind === "Done" ? "a fini" : "a besoin de toi"}`));
+    box.replaceChildren(el("b", null, "Claude Code"), el("span", null, n.session + NOTICE_SAYS[n.kind]));
     box.classList.toggle("done", n.kind === "Done");
+    // La carte est partie parce que la question a eu sa réponse sur le PC : une nouvelle discrète.
+    box.classList.toggle("quiet", n.kind === "AnsweredOnPc");
     box.classList.add("show");
     clearTimeout(showNotice.t); showNotice.t = setTimeout(() => box.classList.remove("show"), 10000);
   }
   $("ccNotice").onclick = () => $("ccNotice").classList.remove("show");
   function renderNotices(list) {
-    const items = list.slice(-5).reverse().map(n => {
+    const items = list.filter(n => NOTICE_SAYS[n.kind]).slice(-5).reverse().map(n => {
       const at = new Date(Date.parse(n.at) + cc.skew);
-      return el("li", n.kind === "Done" ? "done" : null, `${hhmm(at)} · ${n.session} ${n.kind === "Done" ? "a fini" : "a besoin de toi"}`);
+      return el("li", n.kind === "Done" ? "done" : null, `${hhmm(at)} · ${n.session}${NOTICE_SAYS[n.kind]}`);
     });
     $("ccNotices").replaceChildren(...items);
   }

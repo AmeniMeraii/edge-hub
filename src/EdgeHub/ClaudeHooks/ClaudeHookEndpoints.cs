@@ -37,6 +37,7 @@ public static partial class ClaudeHookEndpoints
         app.MapPost("/hooks/claude/permission", PermissionAsync).WithMetadata(limit);
         app.MapPost("/hooks/claude/notification", NotificationAsync).WithMetadata(limit);
         app.MapPost("/hooks/claude/stop", StopAsync).WithMetadata(limit);
+        app.MapPost("/hooks/claude/tool", ToolAsync).WithMetadata(limit);
         app.MapGet("/api/claude/pending", ([FromServices] ClaudeDesk desk) => desk.Snapshot());
         app.MapPost("/api/claude/pending/{id}/{answer}", Answer);
         return app;
@@ -89,13 +90,14 @@ public static partial class ClaudeHookEndpoints
             using var waiting = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, lifetime.ApplicationStopping, nobodyThere.Token);
             Verdict? verdict;
             bool full = false;
+            bool onPc = false;
             using (hub.CancelWhenNoScreenElsewhere(NoScreenGrace, time, nobodyThere))
             {
-                verdict = await desk.AskAsync(request, settings.Wait, waiting.Token, whenFull: () => full = true).ConfigureAwait(false);
+                verdict = await desk.AskAsync(request, settings.Wait, waiting.Token, whenFull: () => full = true, whenAnsweredOnPc: () => onPc = true).ConfigureAwait(false);
             }
 
             bool gaveUp = context.RequestAborted.IsCancellationRequested || lifetime.ApplicationStopping.IsCancellationRequested;
-            if (verdict is null && !gaveUp)
+            if (verdict is null && !gaveUp && !onPc)
             {
                 // Its time is up, the tablet left, or too many requests wait: the question goes back to the PC, and the
                 // tablet says so.
@@ -107,6 +109,7 @@ public static partial class ClaudeHookEndpoints
                 Verdict.Allow => "autorisée depuis la tablette",
                 Verdict.Deny => "refusée depuis la tablette",
                 Verdict.OnPc => "renvoyée au PC depuis la tablette",
+                _ when onPc => "répondue sur le PC",
                 _ when context.RequestAborted.IsCancellationRequested => "Claude Code n'attend plus",
                 _ when gaveUp => "service arrêté, question posée sur le PC",
                 _ when full => "trop de demandes en attente, question posée sur le PC",
@@ -182,7 +185,40 @@ public static partial class ClaudeHookEndpoints
 
             // last_assistant_message is never read.
             HookInput input = HookInput.From(body.RootElement);
+            desk.AnsweredOnPc(input.SessionId);
             desk.Notify(NoticeKind.Done, sessions.NameOf(input.TranscriptPath, input.Cwd));
+            return NoDecision;
+        }
+    }
+
+    /// <summary>
+    /// The end of a call of a tool (<c>PostToolUse</c>, <c>PostToolUseFailure</c>). In a terminal Claude Code asks on
+    /// the PC while the tablet's card waits, and a Yes given there does not end the hook's request: the call that ran
+    /// is what tells that its card may leave. Any other hook changes nothing, <c>PreToolUse</c> least of all: it comes
+    /// before the question. Always an empty answer.
+    /// </summary>
+    private static async Task<IResult> ToolAsync(HttpContext context, [FromServices] HookSettings settings, [FromServices] ClaudeDesk desk)
+    {
+        if (Refusal(context, settings) is { } refusal)
+        {
+            return refusal;
+        }
+
+        (JsonDocument? body, IResult? unreadable) = await ReadAsync(context.Request).ConfigureAwait(false);
+        using (body)
+        {
+            if (body is null)
+            {
+                return unreadable!;
+            }
+
+            // tool_response is never read.
+            HookInput input = HookInput.From(body.RootElement);
+            if (input.EventName is "PostToolUse" or "PostToolUseFailure" && input.Call is { } call)
+            {
+                desk.AnsweredOnPc(input.SessionId, call);
+            }
+
             return NoDecision;
         }
     }

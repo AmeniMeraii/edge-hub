@@ -1,6 +1,6 @@
 # Claude Code hooks: observed requests
 
-Edge Hub receives three Claude Code hooks over HTTP (`integrations/claude-code/hooks/`): `PermissionRequest`, `Notification` and `Stop`. This page records what the [hooks documentation](https://code.claude.com/docs/en/hooks) says and what was **observed on real requests** (Claude Code 2.1, November 2026, two sessions, one in `auto` permission mode and one in `default`), captured to design phase 4c and then deleted.
+Edge Hub receives five Claude Code hooks over HTTP (`integrations/claude-code/hooks/`): `PermissionRequest`, `Notification` and `Stop`, and, to know that a question was answered Yes on the PC, `PostToolUse` and `PostToolUseFailure`. This page records what the [hooks documentation](https://code.claude.com/docs/en/hooks) says and what was **observed on real requests**, captured to design phase 4c and then deleted: Claude Code 2.1 in November 2026 (two sessions, one in `auto` permission mode and one in `default`), and Claude Code 2.1.337 in December 2026 (one session in a terminal, in `default` mode, with questions answered on the PC).
 
 All examples on this page are invented.
 
@@ -55,7 +55,41 @@ Sent when Claude Code needs a permission decision, that is when it would show a 
 
 The user's `deny` rules still win over a hook that allows. `updatedInput` and `updatedPermissions` exist but are never sent by Edge Hub.
 
-**While the hook waits**, the VS Code extension showed a waiting message. Whether the usual question is also shown in the meantime was not observed: the service must work either way. If the question is answered on the PC first, Claude Code is expected to drop the hook's request, and the card must leave the tablet.
+**While the hook waits**, the VS Code extension showed a waiting message (November 2026). In a terminal (December 2026), the usual question is shown at the same time, and the first answer decides. A **No** or Escape in the terminal ends the hook's request at once (seen three times): the card leaves the tablet. A **Yes** does **not**: Claude Code runs the command and leaves the request open until the service answers (seen four times, a request still open 57 seconds after its command had run). The service cannot learn a Yes from the request itself: it learns it from `PostToolUse`, below.
+
+## What a session sends around a question
+
+Observed in a terminal, in `default` mode, one command per prompt:
+
+| On the PC | Hooks, in order |
+|---|---|
+| A command that needs no permission | `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolBatch`, `Stop` |
+| A question answered Yes | `UserPromptSubmit`, `PreToolUse`, `PermissionRequest` (about 50 ms later), `PostToolUse` once the command **ends**, `PostToolBatch`, `Stop` |
+| A question answered No, or left with Escape | `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, whose request Claude Code ends at the answer, then **no hook**: no `PermissionDenied`, no `PostToolUseFailure`, no `Stop`. The next one is the next prompt's `UserPromptSubmit` |
+| `/exit` | `SessionEnd`, without a `UserPromptSubmit` |
+
+- `PreToolUse` and `PostToolUse` carry a `tool_use_id`; `PermissionRequest` does not. The three carry the same `tool_name` and the same `tool_input`, which is how Edge Hub knows a request again when its call has run.
+- `PostToolUse` came when the command ended, 20 seconds after `PreToolUse` for a command of 20 seconds: no hook is sent when a question is answered, nor when the command starts.
+- A `Notification` of type `permission_prompt` came 6 seconds after a question still unanswered, not after one answered sooner.
+- A `SubagentStop` with the session's own `session_id`, an `agent_id` and an empty `agent_type` followed some `Stop` by two seconds. Edge Hub receives neither it, nor `PreToolUse`, `PostToolBatch`, `UserPromptSubmit` (which carries the prompt) and `SessionEnd` (`reason`: `prompt_input_exit`).
+
+## PostToolUse, PostToolUseFailure
+
+```json
+{
+  "hook_event_name": "PostToolUse",
+  "session_id": "0f1e2d3c-…",
+  "cwd": "C:\\Users\\demo\\repo\\bookshelf",
+  "permission_mode": "default",
+  "tool_name": "PowerShell",
+  "tool_input": { "command": "mkdir exports", "description": "Create the exports folder" },
+  "tool_response": { "stdout": "…", "stderr": "", "interrupted": false, "isImage": false },
+  "tool_use_id": "toolu_…",
+  "duration_ms": 812
+}
+```
+
+Sent after every call of a tool, allowed by a rule, on the PC or on the tablet. `PostToolUseFailure` was not observed; the documentation gives it `error` and `is_interrupt` in place of `tool_response`. Edge Hub reads `hook_event_name`, `session_id`, `tool_name` and, in `tool_input`, the command, the file path or the whole input; never `tool_response`. Always an empty 2xx: a JSON answer could add context to the session.
 
 ## Notification
 
@@ -68,11 +102,11 @@ Observed types: `idle_prompt` (« Claude is waiting for your input », a minute 
 
 ## Stop
 
-Sent at the end of each turn. Besides the common fields: `stop_hook_active` (`false`), `background_tasks` (a list), `session_crons` (a list), and `last_assistant_message`, the text of Claude's last answer.
+Sent at the end of each turn, but not after a turn cut short by a No or Escape to a question. Besides the common fields: `stop_hook_active` (`false`), `background_tasks` (a list), `session_crons` (a list), and `last_assistant_message`, the text of Claude's last answer.
 
 - Edge Hub never reads, shows, keeps or logs `last_assistant_message`.
 - A `Stop` hook can keep Claude going (`{"decision": "block", …}`): Edge Hub always answers an empty 2xx.
 
 ## Privacy
 
-A permission request carries the full command, or the full content of a file being written, and the session's paths. Edge Hub shows the tablet the command, the file path (never its content), the whole input of any other tool (an MCP server's, say; cut at 2000 characters, and then sensitive), the folder's name and the session's name, keeps nothing of them on disk except its log of the decisions taken from the tablet (`decisions.log`), and its own log only names the tool and the outcome, never the command.
+A permission request carries the full command, or the full content of a file being written, and the session's paths; `PostToolUse` carries the output of every call as well, which Edge Hub never reads. Edge Hub shows the tablet the command, the file path (never its content), the whole input of any other tool (an MCP server's, say; cut at 2000 characters, and then sensitive), the folder's name and the session's name, keeps nothing of them on disk except its log of the decisions taken from the tablet (`decisions.log`), and its own log only names the tool and the outcome, never the command.

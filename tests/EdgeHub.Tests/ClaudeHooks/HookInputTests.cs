@@ -41,6 +41,68 @@ public sealed class HookInputTests
     }
 
     [Fact]
+    public void Reads_which_hook_it_is()
+    {
+        Assert.Equal("PostToolUse", Read(new { hook_event_name = "PostToolUse", session_id = "0f1e2d3c" }).EventName);
+        Assert.Null(Read(new { hook_event_name = 7 }).EventName);
+    }
+
+    [Fact]
+    public void A_command_is_known_again_by_its_tool_and_its_text_once_it_has_run()
+    {
+        // PermissionRequest has no tool_use_id: the request and the PostToolUse of the same call share the tool and its input.
+        HookInput asked = Read(new
+        {
+            hook_event_name = "PermissionRequest",
+            session_id = "0f1e2d3c",
+            cwd = Project,
+            tool_name = "PowerShell",
+            tool_input = new { command = "git push origin main", description = "Push the branch" },
+            permission_suggestions = new object[] { new { type = "setMode", mode = "acceptEdits", destination = "session" } },
+        });
+        HookInput ran = Read(new
+        {
+            hook_event_name = "PostToolUse",
+            session_id = "0f1e2d3c",
+            cwd = Project,
+            tool_name = "PowerShell",
+            tool_input = new { command = "git push origin main", description = "Push the branch" },
+            tool_response = new { stdout = "Everything up-to-date", stderr = "", interrupted = false },
+            tool_use_id = "toolu_demo",
+            duration_ms = 812,
+        });
+
+        Assert.Equal("PowerShell\ngit push origin main", asked.Call);
+        Assert.Equal("PowerShell\ngit push origin main", ran.Call);
+        Assert.Equal("PowerShell\ngit push origin main", asked.ToPermission("DEMO-101", Rules).Call);
+    }
+
+    [Fact]
+    public void A_file_is_known_again_by_its_path_never_by_its_content()
+    {
+        HookInput asked = Read(new { tool_name = "Write", cwd = Project, tool_input = new { file_path = Project + @"\notes.md", content = "# Notes" } });
+
+        Assert.Equal("Write\nC:\\Users\\demo\\repo\\bookshelf\\notes.md", asked.Call);
+        Assert.Equal("NotebookEdit\nC:\\t\\draft.ipynb", Read(new { tool_name = "NotebookEdit", tool_input = new { notebook_path = @"C:\t\draft.ipynb", new_source = "x = 1" } }).Call);
+    }
+
+    [Fact]
+    public void Another_tool_is_known_again_by_its_whole_input()
+    {
+        HookInput asked = Read(new { tool_name = "WebFetch", tool_input = new { url = "https://example.com", prompt = "Summarize" } });
+
+        Assert.Equal("WebFetch\n{\"url\":\"https://example.com\",\"prompt\":\"Summarize\"}", asked.Call);
+    }
+
+    [Fact]
+    public void A_hook_without_a_tool_or_without_an_input_names_no_call()
+    {
+        Assert.Null(Read(new { session_id = "0f1e2d3c" }).Call);
+        Assert.Null(Read(new { tool_name = "PowerShell" }).Call);
+        Assert.Null(Read(new { tool_input = new { command = "mkdir exports" } }).Call);
+    }
+
+    [Fact]
     public void Takes_any_shape_without_failing()
     {
         HookInput input = HookInput.From(JsonSerializer.SerializeToElement(new object[] { 1, "two" }));

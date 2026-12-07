@@ -13,7 +13,8 @@ public sealed record HookInput(
     string? Cwd,
     string? ToolName,
     JsonElement? ToolInput,
-    string? NotificationType)
+    string? NotificationType,
+    string? EventName = null)
 {
     public const string TooLong = "trop long pour être lu en entier sur la tablette";
     public const string Unreadable = "demande sans contenu lisible";
@@ -27,13 +28,32 @@ public sealed record HookInput(
     /// <summary>Beyond this, the description is cut: written by the model, it never pushes the command out of sight.</summary>
     public const int MaxDescriptionLength = 300;
 
+    /// <summary>
+    /// What the hook asks to run or says it ran: the tool with its command, its file's path, or its whole input.
+    /// <c>PermissionRequest</c> carries no <c>tool_use_id</c>, so this is how a request is known again when
+    /// <c>PostToolUse</c> says its call ran. Never shown.
+    /// </summary>
+    public string? Call
+    {
+        get
+        {
+            if (ToolName is null || ToolInput is not { } input)
+            {
+                return null;
+            }
+
+            string what = SensitiveRules.Text(input, "command") ?? SensitiveRules.Text(input, "file_path") ?? SensitiveRules.Text(input, "notebook_path") ?? input.GetRawText();
+            return $"{ToolName}\n{what}";
+        }
+    }
+
     private static readonly JsonSerializerOptions Compact = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     public static HookInput From(JsonElement root)
     {
         if (root.ValueKind != JsonValueKind.Object)
         {
-            return new HookInput(null, null, null, null, null, null);
+            return new HookInput(null, null, null, null, null, null, null);
         }
 
         return new HookInput(
@@ -42,7 +62,8 @@ public sealed record HookInput(
             SensitiveRules.Text(root, "cwd"),
             SensitiveRules.Text(root, "tool_name"),
             root.TryGetProperty("tool_input", out JsonElement input) && input.ValueKind == JsonValueKind.Object ? input : null,
-            SensitiveRules.Text(root, "notification_type"));
+            SensitiveRules.Text(root, "notification_type"),
+            SensitiveRules.Text(root, "hook_event_name"));
     }
 
     /// <summary>The card of a <c>PermissionRequest</c>: the command, or the file's path (never its content), or the whole input.</summary>
@@ -91,7 +112,7 @@ public sealed record HookInput(
             : Card(PermissionKind.Other, whole[..MaxSummaryLength] + "…", null, With(sensitivity, TooLong));
 
         PermissionRequestInfo Card(PermissionKind kind, string summary, string? description, Sensitivity checks) =>
-            new(session, tool, kind, summary, description, folder, checks.IsSensitive, checks.Reason, SessionId);
+            new(session, tool, kind, summary, description, folder, checks.IsSensitive, checks.Reason, SessionId, Call);
     }
 
     /// <summary>A file of the project by its path in the project; any other by its full path.</summary>

@@ -96,6 +96,133 @@ public sealed class ClaudeDeskTests : IDisposable
     }
 
     [Fact]
+    public async Task Takes_the_card_away_with_no_decision_when_its_session_says_the_question_was_answered_on_the_pc()
+    {
+        // In a terminal, Claude Code keeps the hook's request open after an answer on the PC: only what the session
+        // does next says so.
+        ClaudeDesk desk = Desk();
+        bool onPc = false;
+        Task<Verdict?> asked = desk.AskAsync(Request() with { SessionId = "session-a" }, Wait, Ct, whenAnsweredOnPc: () => onPc = true);
+
+        Assert.Equal(1, desk.AnsweredOnPc("session-a"));
+
+        Assert.Null(await Soon(asked));
+        Assert.True(onPc);
+        Assert.Empty(desk.Snapshot().Pending);
+        Assert.False(File.Exists(DecisionsLog));
+    }
+
+    [Fact]
+    public async Task Takes_away_only_the_request_of_the_call_that_ran()
+    {
+        ClaudeDesk desk = Desk();
+        Task<Verdict?> push = desk.AskAsync(Request("git push origin main") with { SessionId = "session-a", Call = "PowerShell\ngit push origin main" }, Wait, Ct);
+        Task<Verdict?> build = desk.AskAsync(Request("dotnet build") with { SessionId = "session-a", Call = "PowerShell\ndotnet build" }, Wait, Ct);
+
+        Assert.Equal(1, desk.AnsweredOnPc("session-a", "PowerShell\ngit push origin main"));
+
+        Assert.Null(await Soon(push));
+        Assert.False(build.IsCompleted);
+        Assert.Equal("dotnet build", Assert.Single(desk.Snapshot().Pending).Summary);
+    }
+
+    [Fact]
+    public async Task Takes_away_the_older_of_two_requests_of_the_same_call()
+    {
+        ClaudeDesk desk = Desk();
+        Task<Verdict?> older = desk.AskAsync(Request("mkdir exports") with { SessionId = "session-a", Call = "PowerShell\nmkdir exports" }, Wait, Ct);
+        Task<Verdict?> newer = desk.AskAsync(Request("mkdir exports") with { SessionId = "session-a", Call = "PowerShell\nmkdir exports" }, Wait, Ct);
+
+        Assert.Equal(1, desk.AnsweredOnPc("session-a", "PowerShell\nmkdir exports"));
+
+        Assert.Null(await Soon(older));
+        Assert.False(newer.IsCompleted);
+    }
+
+    [Fact]
+    public async Task Takes_away_every_request_of_a_session_that_moved_on()
+    {
+        ClaudeDesk desk = Desk();
+        Task<Verdict?> first = desk.AskAsync(Request("mkdir exports") with { SessionId = "session-a", Call = "PowerShell\nmkdir exports" }, Wait, Ct);
+        Task<Verdict?> second = desk.AskAsync(Request("dotnet build") with { SessionId = "session-a", Call = "PowerShell\ndotnet build" }, Wait, Ct);
+        Task<Verdict?> other = desk.AskAsync(Request("git push origin main") with { SessionId = "session-b" }, Wait, Ct);
+
+        Assert.Equal(2, desk.AnsweredOnPc("session-a"));
+
+        Assert.Null(await Soon(first));
+        Assert.Null(await Soon(second));
+        Assert.False(other.IsCompleted);
+        Assert.Equal("git push origin main", Assert.Single(desk.Snapshot().Pending).Summary);
+    }
+
+    [Theory]
+    [InlineData("session-b", null)]
+    [InlineData("session-a", "PowerShell\ndotnet build")]
+    [InlineData(null, null)]
+    [InlineData("", null)]
+    public void Leaves_the_request_of_another_session_or_of_another_call(string? sessionId, string? call)
+    {
+        ClaudeDesk desk = Desk();
+        Task<Verdict?> asked = desk.AskAsync(Request() with { SessionId = "session-a", Call = "PowerShell\ngit push origin main" }, Wait, Ct);
+        Task<Verdict?> nameless = desk.AskAsync(Request("mkdir exports"), Wait, Ct);
+
+        Assert.Equal(0, desk.AnsweredOnPc(sessionId, call));
+
+        Assert.False(asked.IsCompleted);
+        Assert.False(nameless.IsCompleted);
+        Assert.Equal(2, desk.Snapshot().Pending.Count);
+        Assert.Empty(desk.Snapshot().Notices);
+    }
+
+    [Fact]
+    public async Task Says_on_the_screen_that_the_question_was_answered_on_the_pc()
+    {
+        ClaudeDesk desk = Desk();
+        Task<Verdict?> first = desk.AskAsync(Request("mkdir exports") with { SessionId = "session-a" }, Wait, Ct);
+        Task<Verdict?> second = desk.AskAsync(Request("dotnet build") with { SessionId = "session-a" }, Wait, Ct);
+        int changes = 0;
+        desk.Changed += (_, _) => changes++;
+
+        desk.AnsweredOnPc("session-a");
+        await Soon(Task.WhenAll(first, second));
+
+        // Once for the session, however many of its cards left.
+        Assert.Equal((NoticeKind.AnsweredOnPc, "DEMO-101"), Assert.Single(desk.Snapshot().Notices.Select(n => (n.Kind, n.Session))));
+        Assert.True(changes > 0);
+    }
+
+    [Fact]
+    public async Task A_request_decided_on_the_tablet_is_not_said_answered_on_the_pc_when_its_call_then_runs()
+    {
+        ClaudeDesk desk = Desk();
+        bool onPc = false;
+        Task<Verdict?> asked = desk.AskAsync(Request() with { SessionId = "session-a", Call = "PowerShell\ngit push origin main" }, Wait, Ct, whenAnsweredOnPc: () => onPc = true);
+        desk.Answer(Assert.Single(desk.Snapshot().Pending).Id, Verdict.Allow);
+
+        // The command the tablet allowed has run: Claude Code says so, as after every call.
+        Assert.Equal(0, desk.AnsweredOnPc("session-a", "PowerShell\ngit push origin main"));
+
+        Assert.Equal(Verdict.Allow, await Soon(asked));
+        Assert.False(onPc);
+        Assert.Contains("autorisé depuis la tablette", Assert.Single(File.ReadAllLines(DecisionsLog)), StringComparison.Ordinal);
+        Assert.Empty(desk.Snapshot().Notices);
+    }
+
+    [Fact]
+    public async Task The_tablet_cannot_answer_a_card_taken_away()
+    {
+        ClaudeDesk desk = Desk();
+        Task<Verdict?> asked = desk.AskAsync(Request() with { SessionId = "session-a" }, Wait, Ct);
+        string id = Assert.Single(desk.Snapshot().Pending).Id;
+        desk.AnsweredOnPc("session-a");
+
+        Assert.Equal(AnswerResult.Unknown, desk.Answer(id, Verdict.Allow));
+
+        Assert.Null(await Soon(asked));
+        Assert.False(File.Exists(DecisionsLog));
+    }
+
+    [Fact]
     public async Task Lists_the_waiting_requests_oldest_first_and_answers_each_once()
     {
         ClaudeDesk desk = Desk();

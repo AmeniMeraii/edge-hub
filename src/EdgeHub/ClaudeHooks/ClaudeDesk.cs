@@ -43,6 +43,9 @@ public enum NoticeKind
 
     /// <summary>« Claude Code a fini ».</summary>
     Done,
+
+    /// <summary>« Répondu sur le PC »: a card left the tablet because its question was answered there.</summary>
+    AnsweredOnPc,
 }
 
 /// <summary>
@@ -58,7 +61,8 @@ public sealed record PermissionRequestInfo(
     string? Folder,
     bool Sensitive,
     string? Reason,
-    string? SessionId = null);
+    string? SessionId = null,
+    string? Call = null);
 
 /// <summary>A request waiting for the tablet's answer, until <paramref name="ExpiresAt"/>.</summary>
 public sealed record PermissionCard(
@@ -110,13 +114,20 @@ public sealed class ClaudeDesk(TimeProvider time, DecisionLog decisions)
     /// <param name="wait">How long the tablet has to answer.</param>
     /// <param name="cancellationToken">Claude Code stopped waiting, the service stops, or the tablet left.</param>
     /// <param name="whenFull">Called when <see cref="MaxPending"/> requests wait already: this one is not shown.</param>
-    public async Task<Verdict?> AskAsync(PermissionRequestInfo request, TimeSpan wait, CancellationToken cancellationToken, Action? whenFull = null)
+    /// <param name="whenAnsweredOnPc">Called when the card was taken away by <see cref="AnsweredOnPc"/>.</param>
+    public async Task<Verdict?> AskAsync(
+        PermissionRequestInfo request,
+        TimeSpan wait,
+        CancellationToken cancellationToken,
+        Action? whenFull = null,
+        Action? whenAnsweredOnPc = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         DateTimeOffset now = time.GetUtcNow();
         var waiting = new Waiting(
             new PermissionCard(NewId(), request.Session, request.Tool, request.Kind, request.Summary, request.Description, request.Folder, request.Sensitive, request.Reason, now, now + wait),
-            request.SessionId);
+            request.SessionId,
+            request.Call);
         bool full;
         lock (_gate)
         {
@@ -154,7 +165,15 @@ public sealed class ClaudeDesk(TimeProvider time, DecisionLog decisions)
 
             if (verdict is null)
             {
-                OnChanged();
+                if (waiting.OnPc)
+                {
+                    whenAnsweredOnPc?.Invoke();
+                }
+                else
+                {
+                    OnChanged();
+                }
+
                 return null;
             }
         }
@@ -190,6 +209,51 @@ public sealed class ClaudeDesk(TimeProvider time, DecisionLog decisions)
         return AnswerResult.Done;
     }
 
+    /// <summary>
+    /// The session says its question was answered on the PC: its cards leave the tablet, with no decision.
+    /// </summary>
+    /// <param name="sessionId">The session that went on.</param>
+    /// <param name="call">The call that ran, to take away its card only; null for every card of the session.</param>
+    /// <returns>How many cards left.</returns>
+    public int AnsweredOnPc(string? sessionId, string? call = null)
+    {
+        if (string.IsNullOrEmpty(sessionId))
+        {
+            return 0;
+        }
+
+        List<Waiting> gone;
+        lock (_gate)
+        {
+            // A call that ran answers one question, the oldest of those that look like it.
+            gone = _pending
+                .Where(w => string.Equals(w.SessionId, sessionId, StringComparison.Ordinal) && (call is null || string.Equals(w.Call, call, StringComparison.Ordinal)))
+                .Take(call is null ? int.MaxValue : 1)
+                .ToList();
+            if (gone.Count == 0)
+            {
+                return 0;
+            }
+
+            foreach (Waiting waiting in gone)
+            {
+                waiting.Closed = true;
+                waiting.OnPc = true;
+                _pending.Remove(waiting);
+            }
+
+            AddNotice(NoticeKind.AnsweredOnPc, gone[0].Card.Session, time.GetUtcNow());
+        }
+
+        foreach (Waiting waiting in gone)
+        {
+            waiting.Answer.TrySetCanceled();
+        }
+
+        OnChanged();
+        return gone.Count;
+    }
+
     /// <summary>Whether a request of this session waits for the tablet.</summary>
     public bool IsAsking(string? sessionId)
     {
@@ -209,12 +273,7 @@ public sealed class ClaudeDesk(TimeProvider time, DecisionLog decisions)
         DateTimeOffset now = time.GetUtcNow();
         lock (_gate)
         {
-            ForgetOldNotices(now);
-            _notices.Add(new Notice(NewId(), kind, session, now));
-            if (_notices.Count > MaxNotices)
-            {
-                _notices.RemoveRange(0, _notices.Count - MaxNotices);
-            }
+            AddNotice(kind, session, now);
         }
 
         OnChanged();
@@ -230,6 +289,17 @@ public sealed class ClaudeDesk(TimeProvider time, DecisionLog decisions)
         }
     }
 
+    /// <summary>Under the desk's lock.</summary>
+    private void AddNotice(NoticeKind kind, string session, DateTimeOffset now)
+    {
+        ForgetOldNotices(now);
+        _notices.Add(new Notice(NewId(), kind, session, now));
+        if (_notices.Count > MaxNotices)
+        {
+            _notices.RemoveRange(0, _notices.Count - MaxNotices);
+        }
+    }
+
     private void ForgetOldNotices(DateTimeOffset now) => _notices.RemoveAll(n => now - n.At >= NoticesFor);
 
     private void OnChanged() => Changed?.Invoke(this, EventArgs.Empty);
@@ -237,16 +307,22 @@ public sealed class ClaudeDesk(TimeProvider time, DecisionLog decisions)
     /// <summary>Random, so that a card still shown from before a restart can never answer a new request.</summary>
     private static string NewId() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12));
 
-    private sealed class Waiting(PermissionCard card, string? sessionId)
+    private sealed class Waiting(PermissionCard card, string? sessionId, string? call)
     {
         public PermissionCard Card { get; } = card;
 
         public string? SessionId { get; } = sessionId;
 
+        /// <summary>What the request asks to run, to know it again when its session says it ran.</summary>
+        public string? Call { get; } = call;
+
         public TaskCompletionSource<Verdict> Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         /// <summary>Answered or given up; changed under the desk's lock only.</summary>
         public bool Closed { get; set; }
+
+        /// <summary>Taken away because its question was answered on the PC; changed under the desk's lock only.</summary>
+        public bool OnPc { get; set; }
 
         public Verdict? Verdict { get; set; }
     }

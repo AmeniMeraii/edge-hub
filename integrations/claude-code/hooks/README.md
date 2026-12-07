@@ -8,7 +8,7 @@ It only matters once the tablet reaches the service (`Server:ListenOnNetwork` an
 
 1. Make the hooks' token, in your own terminal: `dotnet run --project src/EdgeHub -- --new-hook-token` (or `EdgeHub.exe --new-hook-token`). It prints the token and the hash to keep on the PC.
 2. Keep the hash as the command says (`ClaudeCode:HookTokenHash`, in user secrets or `appsettings.Local.json`), then restart Edge Hub: the hooks' settings are only read when it starts.
-3. Merge the `hooks` block into your existing `%USERPROFILE%\.claude\settings.json`, with the token in place of `<hook token from --new-hook-token>` in the three `Authorization` headers. Do not replace the file. If Edge Hub listens on another port than 5080 (`Server:Port`), change the three addresses too. Claude Code picks the hooks up in the sessions already open.
+3. Merge the `hooks` block into your existing `%USERPROFILE%\.claude\settings.json`, with the token in place of `<hook token from --new-hook-token>` in every `Authorization` header (five). Do not replace the file. If Edge Hub listens on another port than 5080 (`Server:Port`), change every address too. Claude Code picks the hooks up in the sessions already open.
 
 If Edge Hub is stopped, if no screen is open and visible on another device than the PC, or if nobody answers on the tablet in time, Claude Code asks on the PC as usual (terminal or VS Code): the service never decides on its own.
 
@@ -30,11 +30,11 @@ The hooks' token sits in a file every agent on the PC can read, so it only lets 
 
 ## What Edge Hub receives and keeps
 
-Every hook sends the session id, the path of its transcript and the working folder. A permission request also sends the tool input (for `Write`, the whole file content; for a shell command, the full command), and `Stop` sends the last assistant message. The observed format is in [`docs/formats/claude-code-hooks.md`](../../../docs/formats/claude-code-hooks.md).
+Every hook sends the session id, the path of its transcript and the working folder. A permission request also sends the tool input (for `Write`, the whole file content; for a shell command, the full command), and `Stop` sends the last assistant message. `PostToolUse` and `PostToolUseFailure` send, after every call of a tool, its input and its output. Of these, Edge Hub reads the hook's name, the session id, the tool's name and its command, file path or input, to know a waiting request again: the output is never read, shown, forwarded or logged. The observed format is in [`docs/formats/claude-code-hooks.md`](../../../docs/formats/claude-code-hooks.md).
 
 - Permission cards show the command in full (up to 8000 characters; beyond, the card is cut and sensitive), the description Claude Code gives it (cut at 300 characters; with invisible characters, the request is sensitive), the working folder's name and the session's name (its `/rename`, else its title, else its folder). For a file, they show its path, never its content; for another tool, its whole input, up to 2000 characters. At most 10 requests wait at once; beyond, Claude Code asks on the PC, the tablet says « a besoin de toi » and the service's log « trop de demandes en attente ».
 - `ExitPlanMode` and `AskUserQuestion` never make a card: approving a plan or answering a question is not a permission, they stay on the PC.
-- Notices: `Stop` (the end of each turn) and the notification `agent_completed` become « a fini »; the notifications `idle_prompt`, `agent_needs_input`, `elicitation_dialog` and `permission_prompt` become « a besoin de toi », except a `permission_prompt` for a request already waiting on the tablet. A request left without an answer in time also becomes « a besoin de toi ». Other notification types are ignored. Notices are kept in memory for an hour, 20 at most. The last assistant message is never read, shown, forwarded or logged.
+- Notices: `Stop` (the end of each turn) and the notification `agent_completed` become « a fini »; the notifications `idle_prompt`, `agent_needs_input`, `elicitation_dialog` and `permission_prompt` become « a besoin de toi », except a `permission_prompt` for a request already waiting on the tablet. A request left without an answer in time also becomes « a besoin de toi ». A card that leaves because its question was answered on the PC (below) becomes « répondu sur le PC ». Other notification types are ignored. Notices are kept in memory for an hour, 20 at most. The last assistant message is never read, shown, forwarded or logged.
 - Each decision taken on the tablet (allowed, refused, handed back to the PC) adds one line to `%LOCALAPPDATA%\EdgeHub\decisions.log` (`ClaudeCode:DecisionsFolder`): time, decision, session, folder, tool and command, file path or the other tool's input; a decision Claude Code no longer waited for says so. Nothing else of a request is written on disk, and the service's log only names the tool and the outcome.
 
 ## Sensitive requests
@@ -73,4 +73,15 @@ In doubt (a path it cannot read, an input too long to show whole, which is then 
 
 ## Timeouts
 
-A request waits for the tablet `ClaudeCode:PermissionTimeoutSeconds` (60 seconds by default). The permission hook's own `timeout` is 75 seconds: keep it above that setting if you change it. A request also stops waiting when no screen of another device has stayed connected for 10 seconds (the tablet asleep, or its page in the background): Claude Code then asks on the PC. A tablet back within 30 seconds of that shows « a besoin de toi »; later, the notice is only in the meetings page's list. While the PC is silent, a card keeps its place with its buttons off, and leaves after 15 seconds. If Claude Code stops waiting first (the question answered on the PC), or the service stops, the card leaves the tablet and Claude Code gets no decision at once.
+A request waits for the tablet `ClaudeCode:PermissionTimeoutSeconds` (60 seconds by default). The permission hook's own `timeout` is 75 seconds: keep it above that setting if you change it. A request also stops waiting when no screen of another device has stayed connected for 10 seconds (the tablet asleep, or its page in the background): Claude Code then asks on the PC. A tablet back within 30 seconds of that shows « a besoin de toi »; later, the notice is only in the meetings page's list. While the PC is silent, a card keeps its place with its buttons off, and leaves after 15 seconds. If Claude Code stops waiting first, or the service stops, the card leaves the tablet and Claude Code gets no decision at once.
+
+## A question answered on the PC
+
+In a terminal, Claude Code shows its question on the PC while the card waits on the tablet: whoever answers first decides. What Claude Code does with the hook's request then depends on the answer (observed with Claude Code 2.1.337):
+
+- a No, or Escape: Claude Code ends the request, and the card leaves the tablet at once;
+- a Yes: Claude Code runs the command and leaves the request open. Edge Hub learns the answer when the command ends (`PostToolUse`, `PostToolUseFailure`): its card leaves, the tablet says « répondu sur le PC » and the service's log « répondue sur le PC ». Claude Code names no call in a permission request, so the card is the session's oldest with the same tool and the same command, file path or input. The end of the turn (`Stop`) takes away any card the session still has.
+
+Nothing goes to `decisions.log`: the tablet decided nothing. After a decision taken on the tablet, the same hooks change nothing: its card is gone already.
+
+One limit, since Claude Code says nothing at the moment of a Yes: a long command accepted on the PC keeps its card until it ends, or until the wait is over. Meanwhile the card's buttons still work, and a decision pressed on it is logged as taken on the tablet.

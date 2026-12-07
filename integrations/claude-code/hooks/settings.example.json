@@ -35,6 +35,30 @@
           }
         ]
       }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://localhost:5080/hooks/claude/tool",
+            "timeout": 5,
+            "headers": { "Authorization": "Bearer <hook token from --new-hook-token>" }
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://localhost:5080/hooks/claude/tool",
+            "timeout": 5,
+            "headers": { "Authorization": "Bearer <hook token from --new-hook-token>" }
+          }
+        ]
+      }
     ]
   }
 }
