@@ -9,7 +9,7 @@ namespace EdgeHub.Security;
 /// and the cookie is renewed on each call. A call that changes something must also come from the screen itself: a page
 /// on another port of the same PC would carry the cookie, so the Fetch metadata or the Origin header is checked too.
 /// </summary>
-public sealed class AccessTokenMiddleware(RequestDelegate next, IOptionsMonitor<SecurityOptions> options)
+public sealed class AccessTokenMiddleware(RequestDelegate next, IOptions<SecurityOptions> options)
 {
     public const string CookieName = "edgehub_k";
     private const string QueryKey = "k";
@@ -23,10 +23,14 @@ public sealed class AccessTokenMiddleware(RequestDelegate next, IOptionsMonitor<
         IsEssential = true,
     };
 
+    // Read once, when the service starts: a settings file changed while it runs (by an agent working in its folder, say)
+    // cannot swap the tablet's token for another.
+    private readonly string _expected = options.Value.TokenHash;
+
     public async Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        string expected = options.CurrentValue.Token;
+        string expected = _expected;
         HttpRequest request = context.Request;
         bool isApi = request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase);
 

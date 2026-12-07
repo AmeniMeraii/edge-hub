@@ -91,6 +91,14 @@ public sealed class ScreenFilesTests(EdgeHubFactory factory) : IClassFixture<Edg
     }
 
     [Fact]
+    public async Task The_card_knows_the_reason_the_service_gives_for_a_command_off_the_list()
+    {
+        string page = await factory.CreateClient().GetStringAsync("/", Ct);
+
+        Assert.Contains($"const NOT_LISTED = \"{EdgeHub.ClaudeHooks.SensitiveRules.NotListed} : \";", page, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task The_meetings_page_asks_for_prep_reunions_until_there_is_a_preparation()
     {
         string page = await factory.CreateClient().GetStringAsync("/", Ct);

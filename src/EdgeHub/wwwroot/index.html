@@ -64,13 +64,14 @@
   --accent: #5cc8ff;
   --focus: #ffb547;
   --ok: #5ee0a0;
+  --danger: #ff7a7a;
   --font-display: "Chakra Petch", "Segoe UI", system-ui, sans-serif;
   --font-body: "IBM Plex Sans", system-ui, -apple-system, sans-serif;
   color-scheme: dark;
 }
 * { box-sizing: border-box; margin: 0; }
 [hidden] { display: none !important; }
-html, body { height: 100%; background: var(--bg); color: var(--ink); font-family: var(--font-body); -webkit-tap-highlight-color: transparent; }
+html, body { height: 100%; background: var(--bg); color: var(--ink); font-family: var(--font-body); -webkit-tap-highlight-color: transparent; overscroll-behavior-y: none; }
 body {
   padding: max(10px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
   overflow: hidden;
@@ -207,26 +208,61 @@ button.on { border-color: var(--accent); color: var(--accent); }
 .buddy.alert .eye { transform: scale(1.25); }
 .buddy.jump .whole { animation: jump .5s ease-out 2; }
 .buddy.sleepy .whole { animation-duration: 6s; }
+/* Une session Claude Code travaille : les yeux balaient comme s'il lisait. */
+.buddy.reading .gaze { animation: read 2.4s ease-in-out infinite; }
 @keyframes breathe { 0%,100% { transform: scale(1, 1); } 50% { transform: scale(1.03, .97); } }
 @keyframes hop { 0%,100% { transform: translateY(0) scale(1, 1); } 30% { transform: translateY(-14%) scale(.96, 1.04); } 55% { transform: translateY(0) scale(1.06, .94); } }
 @keyframes jump { 0% { transform: translateY(0); } 40% { transform: translateY(-22%) rotate(-6deg); } 100% { transform: translateY(0); } }
+@keyframes read { 0%, 100% { transform: translate(-5px, 2px); } 50% { transform: translate(5px, 2px); } }
 
-/* Carte Claude Code */
+/* Carte Claude Code : une demande d'autorisation, par-dessus toutes les pages */
 .cc-card {
   position: fixed; top: 12px; left: 50%; transform: translateX(-50%); width: min(720px, calc(100% - 24px));
+  max-height: calc(100% - 24px); overflow-y: auto; overscroll-behavior: contain;
   background: #1b2230; border: 1px solid var(--focus); border-radius: 16px; padding: 14px 16px;
-  display: none; gap: 14px; align-items: center; z-index: 10;
+  display: none; gap: 14px; align-items: flex-start; z-index: 12;
 }
 .cc-card.show { display: flex; }
+.cc-card.sensitive { border-color: var(--danger); background: #2a171b; }
 .cc-card .buddy { margin: 0; width: 64px; }
 .cc-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
-.cc-head { font-size: 14px; color: var(--muted); }
-.cc-head b { color: var(--ink); font-weight: 600; }
-.cc-cmd { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 15px; background: #0f141c; border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; overflow-wrap: anywhere; }
-.cc-actions { display: flex; gap: 10px; align-items: center; }
-.cc-actions button { min-height: 48px; min-width: 120px; font-size: 16px; }
+.cc-head { font-size: 14px; color: var(--muted); display: flex; gap: 6px; align-items: baseline; }
+.cc-head b { color: var(--ink); font-weight: 600; white-space: nowrap; }
+.cc-who { min-width: 0; overflow-wrap: anywhere; }
+.cc-left { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--focus); white-space: nowrap; }
+.cc-what { font-size: 16px; }
+/* Écrite par le modèle : elle ne repousse jamais la commande et les boutons hors de la vue. */
+.cc-desc { font-size: 13px; color: var(--muted); max-height: 4.2em; overflow-y: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
+/* La commande en entier : elle défile plutôt que d'être coupée. */
+.cc-cmd { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 15px; background: #0f141c; border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; overflow-wrap: anywhere; white-space: pre-wrap; max-height: 34vh; overflow-y: auto; overscroll-behavior: contain; }
+.cc-cmd-more { font-size: 13px; color: var(--focus); margin-top: -4px; }
+.cc-reason { font-size: 14px; color: var(--danger); }
+.cc-actions { display: flex; gap: 10px; align-items: stretch; }
+.cc-actions button { flex: 1; min-height: 64px; font-size: 18px; border-radius: 12px; }
+#ccPc { flex: .8; font-size: 15px; }
+.cc-card.sensitive #ccPc { color: var(--ink); border-color: var(--ink); font-weight: 600; }
 #ccAllow { background: var(--ink); color: var(--bg); border-color: var(--ink); font-weight: 600; }
-.cc-demo { font-size: 11px; color: var(--focus); margin-left: auto; }
+.cc-actions button:disabled { opacity: .5; }
+.cc-foot { display: flex; gap: 10px; font-size: 12px; color: var(--muted); }
+.cc-foot[hidden] { display: none; }
+.cc-onpc { font-size: 13px; color: var(--muted); }
+.cc-demo { color: var(--focus); margin-left: auto; }
+/* Nouvelles de Claude Code : « a besoin de toi », « a fini » */
+.cc-notice {
+  position: fixed; top: 12px; left: 0; right: 0; margin-inline: auto; width: fit-content; max-width: min(720px, calc(100% - 24px)); z-index: 9;
+  background: #1b2230; border: 1px solid var(--accent); border-radius: 12px; padding: 10px 16px; font-size: 15px;
+  display: none; flex-wrap: wrap; gap: 0 8px; align-items: center; overflow-wrap: anywhere; cursor: pointer;
+}
+.cc-notice.show { display: flex; }
+/* Page Réunions : en haut, elle couvrirait « Bip des demandes » ; elle passe au-dessus des points et des messages. */
+body[data-page="1"] .cc-notice { top: auto; bottom: 72px; }
+/* En haut, sous le badge « PC hors ligne » quand il est là. */
+body.pc-off:not([data-page="1"]) .cc-notice { top: 44px; }
+.cc-notice.done { border-color: var(--ok); }
+.cc-notice b { font-weight: 600; }
+.cc-notices { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 13px; color: var(--muted); }
+.cc-notices:empty { display: none; }
+.cc-notices .done { color: var(--ok); }
 
 .toast {
   position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%);
@@ -241,6 +277,8 @@ button.on { border-color: var(--accent); color: var(--accent); }
   background: #2a1d10; color: var(--focus); border: 1px solid var(--focus);
   border-radius: 99px; padding: 4px 10px; font-size: 12px;
 }
+/* Une carte Claude Code occupe le haut de l'écran : le badge descend en bas. */
+.cc-card.show ~ .pc-offline { top: auto; bottom: 12px; }
 
 /* Une seule chose */
 .now { grid-area: now; justify-content: space-between; gap: 8px; }
@@ -351,7 +389,7 @@ button.on { border-color: var(--accent); color: var(--accent); }
   .focus .ring-wrap { height: 220px; flex: none; }
   .todo { min-height: 240px; }
 }
-@media (prefers-reduced-motion: reduce) { .ring .prog { transition: none; } .buddy .whole, .buddy.alert .whole, .buddy.jump .whole { animation: none; } .buddy .gaze { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .ring .prog { transition: none; } .buddy .whole, .buddy.alert .whole, .buddy.jump .whole, .buddy.reading .gaze { animation: none; } .buddy .gaze { transition: none; } }
 </style>
 </head>
 <body>
@@ -468,9 +506,10 @@ button.on { border-color: var(--accent); color: var(--accent); }
 <section class="meet page" id="pageMeet" aria-label="Réunions">
   <div class="tile meet-head">
     <div class="session">
-      <div class="label"><span>Claude Code</span></div>
+      <div class="label"><span>Claude Code</span><button type="button" id="ccSoundBtn" style="font-size:12px;padding:6px 10px;min-height:36px"></button></div>
       <div class="session-name empty" id="sessionName">Aucune session Claude Code active</div>
       <div class="session-meta" id="sessionMeta"></div>
+      <ul class="cc-notices" id="ccNotices" aria-label="Dernières nouvelles de Claude Code"></ul>
     </div>
     <div class="week" id="weekBox" hidden>
       <div class="label"><span>Ma semaine</span></div>
@@ -514,7 +553,7 @@ button.on { border-color: var(--accent); color: var(--accent); }
   <button type="button" data-page="0" aria-label="Page Focus"></button>
   <button type="button" data-page="1" aria-label="Page Réunions"></button>
 </nav>
-<div class="cc-card" id="ccCard" role="alertdialog" aria-labelledby="ccHead">
+<div class="cc-card" id="ccCard" role="alertdialog" aria-labelledby="ccName ccWho" aria-describedby="ccWhat ccCmd ccReason">
   <div class="buddy" id="ccBuddy" role="img" aria-label="Mascotte">
         <svg viewBox="0 0 100 100" aria-hidden="true">
           <g class="whole">
@@ -535,15 +574,23 @@ button.on { border-color: var(--accent); color: var(--accent); }
         </svg>
       </div>
   <div class="cc-main">
-    <div class="cc-head" id="ccHead"><b>Claude Code</b> · DEMO-101 a besoin de ton accord</div>
-    <div class="cc-cmd" id="ccCmd">git push origin main</div>
+    <div class="cc-head" id="ccHead"><b id="ccName">Claude Code</b><span class="cc-who" id="ccWho"></span><span class="cc-left" id="ccLeft"></span></div>
+    <div class="cc-what" id="ccWhat"></div>
+    <div class="cc-desc" id="ccDesc" hidden></div>
+    <div class="cc-cmd" id="ccCmd"></div>
+    <div class="cc-cmd-more" id="ccCmdMore" hidden>↓ La commande continue : fais-la défiler pour tout lire.</div>
+    <div class="cc-reason" id="ccReason" hidden></div>
+    <div class="cc-onpc" id="ccOnPc" hidden>Cet écran ne peut que rendre la question au PC : Autoriser et Refuser se font depuis la tablette.</div>
+    <div class="cc-onpc" id="ccStale" hidden>PC injoignable : la demande attend son retour, ou réponds dans VS Code.</div>
     <div class="cc-actions">
       <button type="button" id="ccDeny">Refuser</button>
+      <button type="button" id="ccPc">Répondre sur le PC</button>
       <button type="button" id="ccAllow">Autoriser</button>
-      <span class="cc-demo">Démo : rien n'est envoyé</span>
     </div>
+    <div class="cc-foot" id="ccFoot" hidden><span id="ccMore" hidden></span><span class="cc-demo" id="ccDemo" hidden>Démo : rien n'est envoyé</span></div>
   </div>
 </div>
+<div class="cc-notice" id="ccNotice" role="status"></div>
 <div class="toast" id="toast" role="status"></div>
 <div class="pc-offline" id="pcOffline" role="status" hidden>PC hors ligne</div>
 
@@ -708,6 +755,8 @@ button.on { border-color: var(--accent); color: var(--accent); }
     else {
       // Une pause compte quand elle commence, pas quand elle reprend après avoir été arrêtée.
       if (isBreak && remain >= dur) sendEvent("break-started");
+      // Une pause répond au rappel : son alerte s'arrête pour de bon.
+      if (isBreak) remindAlertUntil = 0;
       endAt = Date.now() + remain * 1000;
     }
     renderFocus();
@@ -757,8 +806,10 @@ button.on { border-color: var(--accent); color: var(--accent); }
   // Une tâche venue de Claude Code part quand l'écran n'a plus vu sa session active depuis 10 minutes, que le PC
   // réponde ou non (PC en veille le soir) : sinon elle resterait la nuit, avec ses rappels de pause.
   function expireClaudeTask() {
-    if (cur && cur.claude && Date.now() - (cur.seen || cur.start) > 10 * 60 * 1000) { cur = null; store.set("now", null); renderNow(); }
+    if (cur && cur.claude && Date.now() - (cur.seen || cur.start) > 10 * 60 * 1000) { cur = null; remindAlertUntil = 0; store.set("now", null); renderNow(); }
   }
+  // Le rappel de pause met la mascotte en alerte deux minutes, pas tant que dure la tâche.
+  let remindAlertUntil = 0;
   function tickNow() {
     expireClaudeTask();
     if (!cur) return;
@@ -771,13 +822,15 @@ button.on { border-color: var(--accent); color: var(--accent); }
     // Le rappel ne sonne, et ne compte, qu'aux heures de travail en semaine : pas pour une tâche laissée le soir.
     // Hors des heures de travail, le compte repart : pas de rappel dès la première minute du matin pour une tâche
     // laissée la veille.
-    if (v && !workingNow(new Date())) {
+    // Pendant une pause en cours non plus : le rappel inviterait à une pause déjà prise.
+    if (v && (!workingNow(new Date()) || (isBreak && endAt))) {
       cur.lastNudge = Date.now();
       if (Date.now() - (cur.savedAt || 0) > 60000) { cur.savedAt = Date.now(); store.set("now", cur); }
     }
     if (v && Date.now() - Math.max(cur.lastNudge || cur.start, workStart(new Date())) >= v * 60000 && workingNow(new Date())) {
       cur.lastNudge = Date.now(); store.set("now", cur);
       beep(); toast(`${v} minutes sur la même tâche : petite pause ?`); sendEvent("pause-reminder");
+      remindAlertUntil = Date.now() + 2 * 60 * 1000;
     }
   }
   $("nowForm").addEventListener("submit", e => {
@@ -786,6 +839,7 @@ button.on { border-color: var(--accent); color: var(--accent); }
     cur = { t: v, start: Date.now(), lastNudge: Date.now() }; $("nowInput").value = ""; store.set("now", cur); renderNow(); tickNow();
   });
   $("nowDone").onclick = () => {
+    remindAlertUntil = 0;
     sendEvent("task-done", { task: cur.t });
     todos.push({ t: cur.t, d: true }); save();
     toast(`Bravo : « ${cur.t} » terminé en ${fmtDur(Date.now() - cur.start)}.`);
@@ -793,6 +847,7 @@ button.on { border-color: var(--accent); color: var(--accent); }
     cur = null; store.set("now", null); renderNow();
   };
   $("nowSwitch").onclick = () => {
+    remindAlertUntil = 0;
     sendEvent("task-switched");
     // Je choisis moi-même la suite : ni cette tâche ni la session en cours ne reviennent toutes seules.
     if (cur.claude) dismissClaude(cur.claude);
@@ -982,6 +1037,7 @@ button.on { border-color: var(--accent); color: var(--accent); }
     $("pages").style.transform = `translateX(calc(${-page * 100}% - ${page * 24}px))`;
     document.querySelectorAll(".page").forEach((p, j) => { p.inert = j !== page; p.setAttribute("aria-hidden", j !== page); });
     document.querySelectorAll("#dots button").forEach(b => b.classList.toggle("on", +b.dataset.page === page));
+    document.body.dataset.page = page;
     store.set("page", page);
   }
   document.querySelectorAll("#dots button").forEach(b => b.onclick = () => { lastTouch = Date.now(); showPage(+b.dataset.page); });
@@ -1152,20 +1208,29 @@ button.on { border-color: var(--accent); color: var(--accent); }
     setTimeout(gazeLoop, 2500 + Math.random() * 3000);
   }
   function buddyCheer(ms = 2500) { buddyTemp = "happy jump"; buddyTempUntil = Date.now() + ms; }
+  // Priorité du plan (section 5) : alerte > content temporaire > lit > concentré > endormi > repos.
   function buddyState(now) {
-    if (Date.now() < buddyTempUntil && buddyTemp) return buddyTemp;
-    if ($("ccCard").classList.contains("show")) return "alert";
+    if (ccCurrent()) return "alert";
     const sb = $("sport").classList;
     if (sb.contains("soon") || sb.contains("now")) return "alert";
-    if ($("nowTile").classList.contains("long")) return "alert";
-    if (endAt && !isBreak) return "focus";
+    // Le rappel donne l'alerte deux minutes au plus : « Terminé », « Changer de tâche » ou une pause l'arrêtent.
+    if (Date.now() < remindAlertUntil) return "alert";
+    if (Date.now() < buddyTempUntil && buddyTemp) return buddyTemp;
     if (isBreak && endAt) return "happy";
+    if (claudeReading()) return "reading";
+    if (endAt && !isBreak) return "focus";
     if (now.getHours() >= 22 || now.getHours() < 6) return "sleepy";
     return "";
   }
+  // Une session Claude Code a travaillé dans les 2 dernières minutes (heure du PC, corrigée de l'écart d'horloge).
+  const claudeReading = () => {
+    if (!claudeLive()) return false;
+    const last = Date.parse(claude.lastActivityAt);
+    return Date.now() - cc.skew - last < 2 * 60 * 1000 && last > cc.lastDoneAt;
+  };
   function tickBuddy(now) {
     const st = buddyState(now);
-    ["focus", "happy", "jump", "alert", "sleepy"].forEach(c => buddy.classList.toggle(c, st.split(" ").includes(c)));
+    ["focus", "happy", "jump", "alert", "sleepy", "reading"].forEach(c => buddy.classList.toggle(c, st.split(" ").includes(c)));
     if (st === "focus") moveGaze(buddy, 0, 3);
   }
   buddy.onclick = () => { buddyCheer(1200); tickBuddy(new Date()); };
@@ -1174,14 +1239,198 @@ button.on { border-color: var(--accent); color: var(--accent); }
   $("sportDone").addEventListener("click", () => buddyCheer());
   $("nowDone").addEventListener("click", () => buddyCheer());
 
-  // ---------- Carte Claude Code (démo, en attendant le service du PC) ----------
-  function showDemoCard() { $("ccCard").classList.add("show"); beep(); }
-  function hideCard(msg) { $("ccCard").classList.remove("show"); toast(msg); }
-  $("ccAllow").onclick = () => { hideCard("Démo : autorisé (rien n'a été envoyé)."); buddyCheer(); };
-  $("ccDeny").onclick = () => hideCard("Démo : refusé (rien n'a été envoyé).");
-  function checkHash() { if (location.hash === "#demo-claude") showDemoCard(); checkPageHash(); }
-  window.addEventListener("hashchange", checkHash); checkHash();
-  buddy.addEventListener("dblclick", showDemoCard);
+  // ---------- Claude Code : demandes d'autorisation et nouvelles, reçues par les hooks du PC ----------
+  // Les cartes arrivent avec chaque message de /api/stream. La plus ancienne s'affiche, les autres attendent derrière.
+  // Une demande sensible n'a pas de bouton Autoriser : on la refuse, ou on la rend au PC.
+  const cc = { skew: 0, answered: new Set(), heard: new Set(), notices: null, lastDoneAt: 0, sending: false, demo: null, shownId: "", shownKey: "", shownAt: 0, stale: false };
+  const DEMO = {
+    id: "demo", demo: true, session: "DEMO-101", folder: "bookshelf", tool: "PowerShell", kind: "Command",
+    summary: "git push origin main", description: "Pousser la branche", sensitive: false, reason: null,
+  };
+  const DEMO_RISKY = { ...DEMO, id: "demo-risky", summary: "git push --force origin main", sensitive: true, reason: "push forcé" };
+  const FILE_VERBS = { Write: "écrire le fichier", Edit: "modifier le fichier", MultiEdit: "modifier le fichier", NotebookEdit: "modifier le notebook", Read: "lire le fichier" };
+  const ANSWERED = { allow: "Autorisé depuis la tablette.", deny: "Refusé depuis la tablette.", pc: "Question rendue au PC." };
+  const DEMO_ANSWERED = { allow: "autorisé", deny: "refusé", pc: "rendu au PC" };
+  // Le motif que donne le PC pour une commande ou un outil que la tablette ne connaît pas (SensitiveRules.NotListed).
+  const NOT_LISTED = "hors de la liste de la tablette : ";
+  let ccSound = store.get("ccSound", true);
+  const renderSoundBtn = () => { $("ccSoundBtn").textContent = ccSound ? "Bip des demandes : oui" : "Bip des demandes : non"; };
+  $("ccSoundBtn").onclick = () => { ccSound = !ccSound; store.set("ccSound", ccSound); renderSoundBtn(); };
+
+  const deskOf = () => (live.latest && live.latest.claude) || { pending: [], notices: [] };
+  // L'heure du PC vue de la tablette : le compte à rebours suit l'heure du PC, même si les deux horloges diffèrent.
+  const pcNow = () => Date.now() - cc.skew;
+  // Les cartes viennent d'un état frais : après une veille de la page, rien ne s'affiche avant le premier message, et
+  // la garde des 700 ms repart avec la carte.
+  function ccPending() {
+    if (!live.fresh || Date.now() - live.lastMessageAt > 15000) return [];
+    return (deskOf().pending || []).filter(c => !cc.answered.has(c.id) && Date.parse(c.expiresAt) > pcNow());
+  }
+  // Une vraie demande passe avant la carte de démo.
+  function ccCurrent() { return ccPending()[0] || cc.demo || null; }
+  // Autoriser et Refuser ne marchent que depuis un autre appareil que le PC : le flux dit si cet écran peut décider.
+  const ccDecides = card => !!card.demo || !!(live.latest && live.latest.canDecide);
+  // Flux muet depuis plus de 5 s (le badge « PC hors ligne » est là) : la carte reste, ses boutons ne marchent plus.
+  const ccStale = card => !card.demo && Date.now() - live.lastMessageAt > 5000;
+
+  // Un doux bip à deux notes et une courte vibration ; rien pendant un focus, ni quand il est coupé.
+  function softBeep() {
+    if (!ccSound || (endAt && !isBreak)) return;
+    try {
+      audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+      [[660, 0], [880, .18]].forEach(([f, t]) => {
+        const o = audio.createOscillator(), g = audio.createGain();
+        o.frequency.value = f; o.connect(g); g.connect(audio.destination);
+        g.gain.setValueAtTime(.0001, audio.currentTime + t);
+        g.gain.exponentialRampToValueAtTime(.12, audio.currentTime + t + .02);
+        g.gain.exponentialRampToValueAtTime(.0001, audio.currentTime + t + .22);
+        o.start(audio.currentTime + t); o.stop(audio.currentTime + t + .25);
+      });
+    } catch {}
+    try { navigator.vibrate && navigator.vibrate(120); } catch {}
+  }
+
+  function setCardButtons(on) { ["ccDeny", "ccPc", "ccAllow"].forEach(id => { $(id).disabled = !on; }); }
+  function renderCmdMore() {
+    const cmd = $("ccCmd");
+    $("ccCmdMore").hidden = cmd.scrollHeight - cmd.clientHeight - cmd.scrollTop <= 2;
+  }
+  $("ccCmd").addEventListener("scroll", renderCmdMore);
+  window.addEventListener("resize", renderCmdMore);
+  function renderCard() {
+    const card = ccCurrent(), box = $("ccCard");
+    box.classList.toggle("show", !!card);
+    if (!card) { cc.shownId = ""; cc.shownKey = ""; cc.stale = false; return; }
+    // La petite carte de nouvelle ne reste pas cachée sous une demande.
+    $("ccNotice").classList.remove("show");
+    const decides = ccDecides(card), key = `${card.id}|${decides}`, stale = ccStale(card);
+    // Les boutons reviennent avec le PC : un appui ne compte qu'après 700 ms, comme pour une nouvelle carte.
+    if (cc.stale && !stale) cc.shownAt = Date.now();
+    cc.stale = stale;
+    if (cc.shownKey !== key) {
+      if (cc.shownId !== card.id) cc.shownAt = Date.now();
+      cc.shownId = card.id; cc.shownKey = key;
+      box.classList.toggle("sensitive", !!card.sensitive);
+      const sameName = card.folder && card.session && card.folder.toLowerCase() === card.session.toLowerCase();
+      $("ccWho").textContent = ` · ${card.session}${card.folder && !sameName ? " · " + card.folder : ""}`;
+      $("ccWhat").textContent = card.kind === "Command" ? "veut lancer cette commande :"
+        : card.kind === "File" ? `veut ${FILE_VERBS[card.tool] || "toucher au fichier"} :`
+        : `veut utiliser ${card.tool} :`;
+      $("ccDesc").textContent = card.description || ""; $("ccDesc").hidden = !card.description;
+      $("ccCmd").textContent = card.summary; $("ccCmd").scrollTop = 0; renderCmdMore();
+      // Hors de la liste, une demande n'a rien de dangereux : la tablette ne la connaît pas, et elle se répond sur le PC.
+      const notListed = (card.reason || "").startsWith(NOT_LISTED);
+      $("ccReason").textContent = !card.sensitive ? ""
+        : notListed ? `À répondre sur le PC : « ${card.reason.slice(NOT_LISTED.length)} » n'est pas dans la liste de la tablette.`
+        : `Sensible (${card.reason || "à vérifier"}) : cette demande ne s'autorise que dans Claude Code, sur le PC.`;
+      $("ccReason").hidden = !card.sensitive;
+      $("ccDeny").hidden = !decides;
+      $("ccAllow").hidden = !!card.sensitive || !decides;
+      $("ccOnPc").hidden = decides;
+      $("ccDemo").hidden = !card.demo;
+    }
+    setCardButtons(!cc.sending && !stale);
+    $("ccStale").hidden = !stale;
+    const others = Math.max(0, ccPending().length - (card.demo ? 0 : 1));
+    $("ccMore").textContent = others > 0 ? `+ ${others} autre${others > 1 ? "s" : ""} demande${others > 1 ? "s" : ""} en attente` : "";
+    $("ccMore").hidden = others <= 0;
+    $("ccFoot").hidden = $("ccMore").hidden && $("ccDemo").hidden;
+    $("ccLeft").textContent = card.demo ? "" : stale ? "—" : `${Math.max(0, Math.ceil((Date.parse(card.expiresAt) - pcNow()) / 1000))} s`;
+  }
+
+  async function answerCard(verdict) {
+    // La réponse vaut pour la carte affichée. Si une autre vient de la remplacer sous le doigt (délai passé, demande
+    // suivante), ou si elle vient d'apparaître, ce toucher n'est pas une réponse.
+    const shown = cc.shownId;
+    renderCard();
+    const card = ccCurrent();
+    if (!card || card.id !== shown || cc.sending || ccStale(card) || Date.now() - cc.shownAt < 700) return;
+    if (card.demo) {
+      cc.demo = null; renderCard();
+      toast(`Démo : ${DEMO_ANSWERED[verdict]}. Rien n'a été envoyé.`);
+      if (verdict === "allow") buddyCheer();
+      return;
+    }
+    cc.sending = true; setCardButtons(false);
+    let status = 0;
+    try {
+      const response = await fetch(`/api/claude/pending/${encodeURIComponent(card.id)}/${verdict}`, { method: "POST", cache: "no-store", signal: AbortSignal.timeout(5000) });
+      status = response.status;
+    } catch {}
+    cc.sending = false;
+    if (status === 204) { cc.answered.add(card.id); toast(ANSWERED[verdict]); if (verdict === "allow") buddyCheer(); }
+    else if (status === 404) { cc.answered.add(card.id); toast("Cette demande n'attend plus : elle a eu sa réponse ailleurs, ou son délai est passé."); }
+    else if (status === 409) toast("Demande sensible : cette demande ne s'autorise que sur le PC.");
+    else if (status === 403) toast("Autoriser et Refuser se font depuis la tablette, pas depuis le PC.");
+    else if (status === 401) toast("Jeton refusé : rouvre l'adresse complète avec ?k=");
+    // Sans réponse, la décision a pu arriver quand même : la carte part au message suivant si le PC l'a reçue.
+    else if (status === 0) toast(ccStale(card)
+      ? "Pas de nouvelles du PC : ta réponse est peut-être arrivée, regarde VS Code."
+      : "Pas de nouvelles du PC : si la carte reste, réessaie ou réponds dans VS Code.");
+    else toast("Le PC n'a pas pu prendre la réponse : réessaie, ou réponds dans VS Code.");
+    renderCard(); tickBuddy(new Date());
+  }
+  $("ccDeny").onclick = () => answerCard("deny");
+  $("ccPc").onclick = () => answerCard("pc");
+  $("ccAllow").onclick = () => answerCard("allow");
+
+  function showNotice(n) {
+    if (ccCurrent()) return;
+    const box = $("ccNotice");
+    box.replaceChildren(el("b", null, "Claude Code"), el("span", null, `${n.session} ${n.kind === "Done" ? "a fini" : "a besoin de toi"}`));
+    box.classList.toggle("done", n.kind === "Done");
+    box.classList.add("show");
+    clearTimeout(showNotice.t); showNotice.t = setTimeout(() => box.classList.remove("show"), 10000);
+  }
+  $("ccNotice").onclick = () => $("ccNotice").classList.remove("show");
+  function renderNotices(list) {
+    const items = list.slice(-5).reverse().map(n => {
+      const at = new Date(Date.parse(n.at) + cc.skew);
+      return el("li", n.kind === "Done" ? "done" : null, `${hhmm(at)} · ${n.session} ${n.kind === "Done" ? "a fini" : "a besoin de toi"}`);
+    });
+    $("ccNotices").replaceChildren(...items);
+  }
+
+  // À chaque message du flux : l'écart d'horloge, les nouvelles cartes (bip), les nouvelles (petite carte, mascotte).
+  function onDesk() {
+    const desk = deskOf(), pending = desk.pending || [], notices = desk.notices || [];
+    const pcTime = Date.parse(desk.now);
+    if (!Number.isNaN(pcTime)) cc.skew = Date.now() - pcTime;
+    const ids = new Set(pending.map(c => c.id));
+    [...cc.answered].forEach(id => { if (!ids.has(id)) cc.answered.delete(id); });
+    if (pending.length) cc.demo = null;
+    if (live.latest && live.latest.canDecide && pending.some(c => !cc.heard.has(c.id) && !cc.answered.has(c.id))) softBeep();
+    cc.heard = ids;
+    // Au premier message, les nouvelles de l'heure passée vont dans la liste sans s'afficher.
+    if (cc.notices === null) cc.notices = new Set(notices.map(n => n.id));
+    // Seules les nouvelles de la dernière demi-minute s'affichent : après une coupure du flux, les autres restent dans
+    // la liste.
+    const fresh = notices.filter(n => !cc.notices.has(n.id));
+    fresh.forEach(n => cc.notices.add(n.id));
+    const recent = fresh.filter(n => pcNow() - Date.parse(n.at) < 30000);
+    if (recent.length) showNotice(recent[recent.length - 1]);
+    if (recent.some(n => n.kind === "Done")) buddyCheer(5000);
+    // Après « a fini », la mascotte ne lit plus tant que la session n'a pas repris.
+    notices.filter(n => n.kind === "Done").forEach(n => { cc.lastDoneAt = Math.max(cc.lastDoneAt, Date.parse(n.at) || 0); });
+    renderNotices(notices);
+    renderCard(); tickBuddy(new Date());
+  }
+
+  // Démo, sans le PC : #demo-claude, #demo-claude-risque, ou un double toucher sur la mascotte.
+  function showDemoCard(card) { cc.demo = card; renderCard(); softBeep(); }
+  function checkHash() {
+    const demo = { "#demo-claude": DEMO, "#demo-claude-risque": DEMO_RISKY }[location.hash];
+    if (demo) {
+      showDemoCard(demo);
+      // Une seule fois : un rechargement de la page ne la remontre pas.
+      history.replaceState(null, "", location.pathname + location.search);
+    }
+    checkPageHash();
+  }
+  // Le premier passage se fait au démarrage, une fois le lien avec le PC prêt.
+  window.addEventListener("hashchange", checkHash);
+  buddy.addEventListener("dblclick", () => showDemoCard(DEMO));
+  renderSoundBtn();
 
   // ---------- Plein écran & écran allumé ----------
   $("btnFull").onclick = async () => {
@@ -1205,18 +1454,19 @@ button.on { border-color: var(--accent); color: var(--accent); }
   // ---------- Lien avec le PC (flux temps réel) ----------
   // Les dernières données restent affichées si le PC ne répond plus ; seul l'indicateur « PC hors ligne » apparaît.
   // Le flux se reconnecte seul, y compris après un refus ou une connexion morte sans erreur (PC en veille, Wi-Fi perdu).
-  const live = { latest: null, lastMessageAt: Date.now(), openedAt: 0, refused: false, source: null, retry: null };
+  const live = { latest: null, lastMessageAt: Date.now(), openedAt: 0, refused: false, source: null, retry: null, fresh: false };
   window.edgeHub = live;
   function connectLive() {
-    if (!window.EventSource) return;
+    // Page cachée (tablette en veille) : pas de flux, et Claude Code n'attend pas un écran que personne ne regarde.
+    if (!window.EventSource || document.visibilityState === "hidden") return;
     clearTimeout(live.retry);
     if (live.source) live.source.close();
     live.openedAt = Date.now();
     const source = new EventSource("/api/stream");
     live.source = source;
     source.addEventListener("state", e => {
-      try { live.latest = JSON.parse(e.data); live.lastMessageAt = Date.now(); live.refused = false; } catch {}
-      tickLive();
+      try { live.latest = JSON.parse(e.data); live.lastMessageAt = Date.now(); live.refused = false; live.fresh = true; } catch {}
+      tickLive(); onDesk();
     });
     source.onerror = () => {
       // Une erreur réseau est retentée par le navigateur ; un refus (401) ou une erreur du serveur ferme le flux pour de bon.
@@ -1234,19 +1484,29 @@ button.on { border-color: var(--accent); color: var(--accent); }
     const silent = Date.now() - live.lastMessageAt;
     const badge = $("pcOffline");
     badge.hidden = silent <= 5000;
+    document.body.classList.toggle("pc-off", !badge.hidden);
     badge.textContent = live.refused ? "Jeton refusé : rouvre l'adresse complète avec ?k=" : "PC hors ligne";
     if (silent > 15000 && Date.now() - live.openedAt > 15000) connectLive();
   }
   connectLive();
+  // Le flux se ferme quand la page est cachée (tablette en veille), et repart dès qu'elle revient.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "hidden") { connectLive(); return; }
+    // Ce qui a été reçu avant la veille ne s'affiche plus : la carte part tout de suite, et reviendra comme une
+    // nouvelle carte avec le premier message frais, quel que soit le rythme de la boucle.
+    live.fresh = false; renderCard();
+    clearTimeout(live.retry);
+    if (live.source) { live.source.close(); live.source = null; }
+  });
 
   // ---------- Boucle ----------
   let lastMinute = -1;
   function loop() {
-    const now = new Date(); tickClock(now); tickDay(now); tickFocus(); tickNow(); tickSport(now); tickBuddy(now); tickLive(); tickPage();
+    const now = new Date(); tickClock(now); tickDay(now); tickFocus(); tickNow(); tickSport(now); renderCard(); tickBuddy(now); tickLive(); tickPage();
     // Une fois par minute, pas à chaque passage de la seconde 0.
     if (now.getMinutes() !== lastMinute) { lastMinute = now.getMinutes(); tickNext(now); renderSession(); renderMeetings(); }
   }
-  renderHoursBtn(); renderCount(); renderTodos(); renderRemind(); renderNow(); renderIdeas(); setMode(25, false); showPage(page); checkPageHash(); loop();
+  renderHoursBtn(); renderCount(); renderTodos(); renderRemind(); renderNow(); renderIdeas(); setMode(25, false); showPage(page); checkHash(); loop();
   refreshCalendar(); setInterval(refreshCalendar, 60 * 1000);
   refreshMeetings(); setInterval(refreshMeetings, 30 * 1000);
   refreshClaude(); setInterval(refreshClaude, 30 * 1000);
