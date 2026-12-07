@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 
@@ -29,9 +31,10 @@ public sealed record HookInput(
     public const int MaxDescriptionLength = 300;
 
     /// <summary>
-    /// What the hook asks to run or says it ran: the tool with its command, its file's path, or its whole input.
-    /// <c>PermissionRequest</c> carries no <c>tool_use_id</c>, so this is how a request is known again when
-    /// <c>PostToolUse</c> says its call ran. Never shown.
+    /// What the hook asks to run or says it ran: a hash of the tool with its command, its file's path, or its whole
+    /// input. <c>PermissionRequest</c> carries no <c>tool_use_id</c>, so this is how a request is known again when
+    /// <c>PostToolUse</c> says its call ran. A hash, so that a waiting request keeps no second copy of a long input.
+    /// Never shown.
     /// </summary>
     public string? Call
     {
@@ -43,7 +46,7 @@ public sealed record HookInput(
             }
 
             string what = SensitiveRules.Text(input, "command") ?? SensitiveRules.Text(input, "file_path") ?? SensitiveRules.Text(input, "notebook_path") ?? input.GetRawText();
-            return $"{ToolName}\n{what}";
+            return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{ToolName}\n{what}")));
         }
     }
 

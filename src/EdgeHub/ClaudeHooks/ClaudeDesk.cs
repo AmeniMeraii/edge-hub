@@ -43,14 +43,12 @@ public enum NoticeKind
 
     /// <summary>« Claude Code a fini ».</summary>
     Done,
-
-    /// <summary>« Répondu sur le PC »: a card left the tablet because its question was answered there.</summary>
-    AnsweredOnPc,
 }
 
 /// <summary>
 /// A permission request as the tablet will show it. <paramref name="SessionId"/> only ties the request to its session's
-/// notifications; it is never shown.
+/// notifications, and <paramref name="Call"/> names what it asks to run, to know it again once its session says it ran;
+/// neither is ever shown.
 /// </summary>
 public sealed record PermissionRequestInfo(
     string Session,
@@ -89,7 +87,8 @@ public sealed record DeskState(IReadOnlyList<PermissionCard> Pending, IReadOnlyL
 /// <summary>
 /// Where Claude Code's requests wait for the tablet. A request waits until the tablet answers, until its time is up, or
 /// until Claude Code stops waiting; only an answer from the tablet gives a decision, and the service never decides on its
-/// own. Each decision taken on the tablet goes to <c>decisions.log</c>, once handed to Claude Code.
+/// own. Each decision taken on the tablet goes to <c>decisions.log</c>, once handed to Claude Code. A request whose
+/// question was answered on the PC leaves with no decision (<see cref="AnsweredOnPc"/>).
 /// </summary>
 public sealed class ClaudeDesk(TimeProvider time, DecisionLog decisions)
 {
@@ -99,9 +98,18 @@ public sealed class ClaudeDesk(TimeProvider time, DecisionLog decisions)
     public const int MaxPending = 10;
     public static readonly TimeSpan NoticesFor = TimeSpan.FromHours(1);
 
+    /// <summary>Beyond this, the run of a call the tablet allowed is no longer expected: its session was closed.</summary>
+    public static readonly TimeSpan RunsExpectedFor = TimeSpan.FromHours(1);
+
     private readonly Lock _gate = new();
     private readonly List<Waiting> _pending = [];
     private readonly List<Notice> _notices = [];
+
+    /// <summary>
+    /// The calls the tablet allowed and that have not run yet. Claude Code says that a call ran in the same words
+    /// whoever allowed it: the run of one of these answers for no other request.
+    /// </summary>
+    private readonly List<(string SessionId, string Call, DateTimeOffset Since)> _expectedRuns = [];
 
     /// <summary>Raised after each change (a card came or left, a notice came), outside the desk's lock.</summary>
     public event EventHandler? Changed;
@@ -154,9 +162,10 @@ public sealed class ClaudeDesk(TimeProvider time, DecisionLog decisions)
         {
             lock (_gate)
             {
-                // The tablet may have answered at the very last moment: its answer stands.
+                // The tablet may have answered at the very last moment: its answer stands. A card taken away
+                // (answered on the PC) is gone already.
                 verdict = waiting.Verdict;
-                if (verdict is null)
+                if (verdict is null && !waiting.OnPc)
                 {
                     waiting.Closed = true;
                     _pending.Remove(waiting);
@@ -178,8 +187,17 @@ public sealed class ClaudeDesk(TimeProvider time, DecisionLog decisions)
             }
         }
 
-        // Logged once handed back: a decision Claude Code no longer waited for says so.
-        decisions.Record(waiting.Card, verdict.Value, delivered: !cancellationToken.IsCancellationRequested);
+        // Logged once handed back: a decision Claude Code no longer waited for says so, and its command will not run.
+        bool delivered = !cancellationToken.IsCancellationRequested;
+        if (verdict == Verdict.Allow && delivered && waiting.SessionId is { } session && waiting.Call is { } call)
+        {
+            lock (_gate)
+            {
+                _expectedRuns.Add((session, call, time.GetUtcNow()));
+            }
+        }
+
+        decisions.Record(waiting.Card, verdict.Value, delivered);
         return verdict;
     }
 
@@ -210,7 +228,8 @@ public sealed class ClaudeDesk(TimeProvider time, DecisionLog decisions)
     }
 
     /// <summary>
-    /// The session says its question was answered on the PC: its cards leave the tablet, with no decision.
+    /// The session says its question was answered on the PC: its cards leave the tablet, with no decision and no
+    /// notice, as when Claude Code stops waiting.
     /// </summary>
     /// <param name="sessionId">The session that went on.</param>
     /// <param name="call">The call that ran, to take away its card only; null for every card of the session.</param>
@@ -225,6 +244,18 @@ public sealed class ClaudeDesk(TimeProvider time, DecisionLog decisions)
         List<Waiting> gone;
         lock (_gate)
         {
+            ForgetOldRuns();
+            if (call is null)
+            {
+                // The turn is over: a run still expected will not come.
+                _expectedRuns.RemoveAll(r => string.Equals(r.SessionId, sessionId, StringComparison.Ordinal));
+            }
+            else if (_expectedRuns.FindIndex(r => string.Equals(r.SessionId, sessionId, StringComparison.Ordinal) && string.Equals(r.Call, call, StringComparison.Ordinal)) is >= 0 and int expected)
+            {
+                _expectedRuns.RemoveAt(expected);
+                return 0;
+            }
+
             // A call that ran answers one question, the oldest of those that look like it.
             gone = _pending
                 .Where(w => string.Equals(w.SessionId, sessionId, StringComparison.Ordinal) && (call is null || string.Equals(w.Call, call, StringComparison.Ordinal)))
@@ -241,8 +272,6 @@ public sealed class ClaudeDesk(TimeProvider time, DecisionLog decisions)
                 waiting.OnPc = true;
                 _pending.Remove(waiting);
             }
-
-            AddNotice(NoticeKind.AnsweredOnPc, gone[0].Card.Session, time.GetUtcNow());
         }
 
         foreach (Waiting waiting in gone)
@@ -252,6 +281,19 @@ public sealed class ClaudeDesk(TimeProvider time, DecisionLog decisions)
 
         OnChanged();
         return gone.Count;
+    }
+
+    /// <summary>No request waits, and no run of a call allowed on the tablet is still expected.</summary>
+    public bool IsIdle
+    {
+        get
+        {
+            lock (_gate)
+            {
+                ForgetOldRuns();
+                return _pending.Count == 0 && _expectedRuns.Count == 0;
+            }
+        }
     }
 
     /// <summary>Whether a request of this session waits for the tablet.</summary>
@@ -273,7 +315,12 @@ public sealed class ClaudeDesk(TimeProvider time, DecisionLog decisions)
         DateTimeOffset now = time.GetUtcNow();
         lock (_gate)
         {
-            AddNotice(kind, session, now);
+            ForgetOldNotices(now);
+            _notices.Add(new Notice(NewId(), kind, session, now));
+            if (_notices.Count > MaxNotices)
+            {
+                _notices.RemoveRange(0, _notices.Count - MaxNotices);
+            }
         }
 
         OnChanged();
@@ -290,14 +337,10 @@ public sealed class ClaudeDesk(TimeProvider time, DecisionLog decisions)
     }
 
     /// <summary>Under the desk's lock.</summary>
-    private void AddNotice(NoticeKind kind, string session, DateTimeOffset now)
+    private void ForgetOldRuns()
     {
-        ForgetOldNotices(now);
-        _notices.Add(new Notice(NewId(), kind, session, now));
-        if (_notices.Count > MaxNotices)
-        {
-            _notices.RemoveRange(0, _notices.Count - MaxNotices);
-        }
+        DateTimeOffset now = time.GetUtcNow();
+        _expectedRuns.RemoveAll(r => now - r.Since >= RunsExpectedFor);
     }
 
     private void ForgetOldNotices(DateTimeOffset now) => _notices.RemoveAll(n => now - n.At >= NoticesFor);

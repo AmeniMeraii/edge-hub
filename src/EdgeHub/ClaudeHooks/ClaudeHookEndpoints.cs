@@ -185,7 +185,13 @@ public static partial class ClaudeHookEndpoints
 
             // last_assistant_message is never read.
             HookInput input = HookInput.From(body.RootElement);
-            desk.AnsweredOnPc(input.SessionId);
+            if (input.EventName is "Stop")
+            {
+                // The turn is over: a question of this session answered on the PC waits no more. Not for a subagent's
+                // end, which says nothing of the session's own question.
+                desk.AnsweredOnPc(input.SessionId);
+            }
+
             desk.Notify(NoticeKind.Done, sessions.NameOf(input.TranscriptPath, input.Cwd));
             return NoDecision;
         }
@@ -202,6 +208,13 @@ public static partial class ClaudeHookEndpoints
         if (Refusal(context, settings) is { } refusal)
         {
             return refusal;
+        }
+
+        // It comes after every call of every session, with the call's output: with no card to take away, nothing of
+        // it is read.
+        if (desk.IsIdle)
+        {
+            return NoDecision;
         }
 
         (JsonDocument? body, IResult? unreadable) = await ReadAsync(context.Request).ConfigureAwait(false);

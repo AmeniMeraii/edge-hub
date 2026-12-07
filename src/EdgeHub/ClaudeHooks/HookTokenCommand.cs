@@ -21,8 +21,8 @@ public static class HookTokenCommand
              "ClaudeCode": {"{"} "HookTokenHash": "{AccessToken.HashOf(token)}" {"}"}
            puis redémarre le service.
 
-        2. Dans la configuration des hooks (modèle : integrations/claude-code/hooks/settings.example.json), donne aux
-           trois hooks cet en-tête :
+        2. Dans la configuration des hooks (modèle : integrations/claude-code/hooks/settings.example.json), donne à
+           chaque hook cet en-tête :
              "headers": {"{"} "Authorization": "Bearer {token}" {"}"}
 
         Ce jeton ne sert qu'aux hooks, depuis ce PC : il ne donne pas accès à l'écran de la tablette.

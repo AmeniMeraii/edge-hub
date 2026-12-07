@@ -400,7 +400,7 @@ public sealed class ClaudeHookEndpointTests(ClaudeHookEndpointTests.HookFactory 
     }
 
     [Fact]
-    public async Task A_question_answered_on_the_pc_is_said_so_on_the_tablet_and_in_the_service_log()
+    public async Task A_question_answered_on_the_pc_is_said_so_in_the_service_log_and_the_tablet_gets_no_notice()
     {
         await using var server = new HookFactory();
         await using Screen tablet = await Screen.OpenAsync(server);
@@ -411,8 +411,7 @@ public sealed class ClaudeHookEndpointTests(ClaudeHookEndpointTests.HookFactory 
         await EmptyAnswerAsync(hook.WaitAsync(TimeSpan.FromSeconds(5), Ct));
 
         // The tablet is not told « a besoin de toi » as after a wait that ran out.
-        JsonElement desk = await DeskAsync(server);
-        Assert.Equal(("said-demo", "AnsweredOnPc"), Assert.Single(desk.GetProperty("notices").EnumerateArray().Select(n => (n.GetProperty("session").GetString(), n.GetProperty("kind").GetString()))));
+        Assert.Empty((await DeskAsync(server)).GetProperty("notices").EnumerateArray());
         Assert.Contains(server.Logs.Messages, m => m.Contains("Demande d'autorisation de Claude Code (PowerShell) : répondue sur le PC", StringComparison.Ordinal));
     }
 
@@ -474,6 +473,94 @@ public sealed class ClaudeHookEndpointTests(ClaudeHookEndpointTests.HookFactory 
 
         Assert.True(await HasCardAsync(server, "mkdir still-asked"));
         Assert.False(hook.IsCompleted);
+        Assert.Equal(HttpStatusCode.NoContent, await AnswerAsync(server, card.GetProperty("id").GetString()!, "pc"));
+        await EmptyAnswerAsync(hook);
+    }
+
+    [Fact]
+    public async Task The_run_of_a_command_the_tablet_allowed_leaves_another_card_of_the_same_command()
+    {
+        await using var server = new HookFactory();
+        await using Screen tablet = await Screen.OpenAsync(server);
+        Task<HttpResponseMessage> allowed = server.CreateClient().SendAsync(Hook("/hooks/claude/permission", Permission("mkdir twin", session: "s-twin")), Ct);
+        string first = (await CardAsync(server, "mkdir twin")).GetProperty("id").GetString()!;
+        Task<HttpResponseMessage> twin = server.CreateClient().SendAsync(Hook("/hooks/claude/permission", Permission("mkdir twin", session: "s-twin")), Ct);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        while ((await DeskAsync(server)).GetProperty("pending").GetArrayLength() < 2)
+        {
+            await Task.Delay(20, timeout.Token);
+        }
+
+        Assert.Equal(HttpStatusCode.NoContent, await AnswerAsync(server, first, "allow"));
+        using HttpResponseMessage answer = await allowed.WaitAsync(TimeSpan.FromSeconds(20), Ct);
+        Assert.Equal(HttpStatusCode.OK, await ToolAsync(server, After("PostToolUse", "s-twin", "mkdir twin")));
+
+        // Nobody answered the twin: it still waits on the tablet.
+        JsonElement left = Assert.Single((await DeskAsync(server)).GetProperty("pending").EnumerateArray());
+        Assert.False(twin.IsCompleted);
+        Assert.Equal(HttpStatusCode.NoContent, await AnswerAsync(server, left.GetProperty("id").GetString()!, "pc"));
+        await EmptyAnswerAsync(twin);
+    }
+
+    [Fact]
+    public async Task The_end_of_a_call_that_names_no_tool_takes_no_card_away()
+    {
+        await using var server = new HookFactory();
+        await using Screen tablet = await Screen.OpenAsync(server);
+        Task<HttpResponseMessage> hook = server.CreateClient().SendAsync(Hook("/hooks/claude/permission", Permission("mkdir unnamed", session: "s-unnamed")), Ct);
+        JsonElement card = await CardAsync(server, "mkdir unnamed");
+
+        Assert.Equal(HttpStatusCode.OK, await ToolAsync(server, After("PostToolUse", "s-unnamed")));
+
+        Assert.True(await HasCardAsync(server, "mkdir unnamed"));
+        Assert.Equal(HttpStatusCode.NoContent, await AnswerAsync(server, card.GetProperty("id").GetString()!, "pc"));
+        await EmptyAnswerAsync(hook);
+    }
+
+    [Theory]
+    [InlineData("SubagentStop")]
+    [InlineData("SessionEnd")]
+    [InlineData(null)]
+    public async Task Only_the_end_of_a_turn_takes_the_sessions_cards_away_on_its_route(string? hookName)
+    {
+        // A subagent that stops says nothing of the session's own question.
+        await using var server = new HookFactory();
+        await using Screen tablet = await Screen.OpenAsync(server);
+        Task<HttpResponseMessage> hook = server.CreateClient().SendAsync(Hook("/hooks/claude/permission", Permission("mkdir not-over", session: "s-not-over")), Ct);
+        JsonElement card = await CardAsync(server, "mkdir not-over");
+
+        using HttpResponseMessage stop = await server.CreateClient().SendAsync(Hook("/hooks/claude/stop", After(hookName, "s-not-over")), Ct);
+
+        Assert.Equal(HttpStatusCode.OK, stop.StatusCode);
+        Assert.True(await HasCardAsync(server, "mkdir not-over"));
+        Assert.Equal(HttpStatusCode.NoContent, await AnswerAsync(server, card.GetProperty("id").GetString()!, "pc"));
+        await EmptyAnswerAsync(hook);
+    }
+
+    [Fact]
+    public async Task What_claude_code_says_of_a_call_is_not_even_read_while_no_request_waits()
+    {
+        // PostToolUse comes after every call of every session, with the call's output: with no card to take away,
+        // nothing of it is read.
+        await using var server = new HookFactory();
+        await using Screen tablet = await Screen.OpenAsync(server);
+        static HttpRequestMessage Unreadable()
+        {
+            var request = new HttpRequestMessage(HttpMethod.Post, "/hooks/claude/tool") { Content = new StringContent("{not json") };
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", HookToken);
+            return request;
+        }
+
+        using HttpResponseMessage idle = await server.CreateClient().SendAsync(Unreadable(), Ct);
+        Assert.Equal(HttpStatusCode.OK, idle.StatusCode);
+        Assert.Equal("", await idle.Content.ReadAsStringAsync(Ct));
+
+        Task<HttpResponseMessage> hook = server.CreateClient().SendAsync(Hook("/hooks/claude/permission", Permission("mkdir read-now", session: "s-read-now")), Ct);
+        JsonElement card = await CardAsync(server, "mkdir read-now");
+        using HttpResponseMessage waiting = await server.CreateClient().SendAsync(Unreadable(), Ct);
+        Assert.Equal(HttpStatusCode.BadRequest, waiting.StatusCode);
+
         Assert.Equal(HttpStatusCode.NoContent, await AnswerAsync(server, card.GetProperty("id").GetString()!, "pc"));
         await EmptyAnswerAsync(hook);
     }

@@ -15,7 +15,7 @@ All examples on this page are invented.
 
 | Field | Example | Used by Edge Hub |
 |---|---|---|
-| `hook_event_name` | `PermissionRequest`, `Notification`, `Stop` | which hook it is |
+| `hook_event_name` | `PermissionRequest`, `Notification`, `Stop`, `PostToolUse` | which hook it is |
 | `session_id` | `0f1e2d3c-…` | ties the request to a session, for its name |
 | `transcript_path` | path of the session's `.jsonl` | to find the session's name; never shown |
 | `cwd` | `C:\Users\demo\repo\bookshelf` | the folder shown on the card (`Notification` has it too) |
@@ -89,7 +89,7 @@ Observed in a terminal, in `default` mode, one command per prompt:
 }
 ```
 
-Sent after every call of a tool, allowed by a rule, on the PC or on the tablet. `PostToolUseFailure` was not observed; the documentation gives it `error` and `is_interrupt` in place of `tool_response`. Edge Hub reads `hook_event_name`, `session_id`, `tool_name` and, in `tool_input`, the command, the file path or the whole input; never `tool_response`. Always an empty 2xx: a JSON answer could add context to the session.
+Sent after every call of a tool, allowed by a rule, on the PC or on the tablet. `PostToolUseFailure` was not observed; the documentation gives it `error` and `is_interrupt` in place of `tool_response`. Edge Hub reads `hook_event_name`, `session_id`, `tool_name` and, in `tool_input`, the command, the file path or the whole input; never `tool_response`, and nothing at all while no request waits. Its answer is always empty (a JSON answer could add context to the session): a 2xx, or 413 for a body larger than 4 MB read while a request waits.
 
 ## Notification
 

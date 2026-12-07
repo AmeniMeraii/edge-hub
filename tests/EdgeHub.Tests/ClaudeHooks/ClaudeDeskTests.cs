@@ -175,20 +175,21 @@ public sealed class ClaudeDeskTests : IDisposable
     }
 
     [Fact]
-    public async Task Says_on_the_screen_that_the_question_was_answered_on_the_pc()
+    public async Task Tells_the_screen_once_that_the_cards_left_and_adds_no_notice()
     {
         ClaudeDesk desk = Desk();
         Task<Verdict?> first = desk.AskAsync(Request("mkdir exports") with { SessionId = "session-a" }, Wait, Ct);
         Task<Verdict?> second = desk.AskAsync(Request("dotnet build") with { SessionId = "session-a" }, Wait, Ct);
-        int changes = 0;
-        desk.Changed += (_, _) => changes++;
+        // The event may come from several threads at once: none is lost here.
+        var waitingAtEachChange = new System.Collections.Concurrent.ConcurrentQueue<int>();
+        desk.Changed += (_, _) => waitingAtEachChange.Enqueue(desk.Snapshot().Pending.Count);
 
         desk.AnsweredOnPc("session-a");
         await Soon(Task.WhenAll(first, second));
 
-        // Once for the session, however many of its cards left.
-        Assert.Equal((NoticeKind.AnsweredOnPc, "DEMO-101"), Assert.Single(desk.Snapshot().Notices.Select(n => (n.Kind, n.Session))));
-        Assert.True(changes > 0);
+        // The cards simply leave, as after a No on the PC: a notice would push « a besoin de toi » off the screen.
+        Assert.Equal([0], waitingAtEachChange);
+        Assert.Empty(desk.Snapshot().Notices);
     }
 
     [Fact]
@@ -206,6 +207,171 @@ public sealed class ClaudeDeskTests : IDisposable
         Assert.False(onPc);
         Assert.Contains("autorisé depuis la tablette", Assert.Single(File.ReadAllLines(DecisionsLog)), StringComparison.Ordinal);
         Assert.Empty(desk.Snapshot().Notices);
+    }
+
+    [Fact]
+    public async Task An_allowance_from_the_tablet_answers_for_one_run_of_its_call()
+    {
+        // Two requests of one session for the same call: the run of the one the tablet allowed must not take the other
+        // away, which nobody answered.
+        ClaudeDesk desk = Desk();
+        Task<Verdict?> allowed = desk.AskAsync(Request("mkdir twin") with { SessionId = "session-a", Call = "PowerShell\nmkdir twin" }, Wait, Ct);
+        Task<Verdict?> twin = desk.AskAsync(Request("mkdir twin") with { SessionId = "session-a", Call = "PowerShell\nmkdir twin" }, Wait, Ct);
+        desk.Answer(desk.Snapshot().Pending[0].Id, Verdict.Allow);
+        Assert.Equal(Verdict.Allow, await Soon(allowed));
+
+        Assert.Equal(0, desk.AnsweredOnPc("session-a", "PowerShell\nmkdir twin"));
+        Assert.False(twin.IsCompleted);
+        Assert.Empty(desk.Snapshot().Notices);
+
+        // The next run of that call is the twin's, answered on the PC.
+        Assert.Equal(1, desk.AnsweredOnPc("session-a", "PowerShell\nmkdir twin"));
+        Assert.Null(await Soon(twin));
+    }
+
+    [Theory]
+    [InlineData("session-b", "PowerShell\nmkdir twin")]
+    [InlineData("session-a", "PowerShell\ndotnet build")]
+    public async Task An_allowance_answers_for_the_run_of_its_own_call_in_its_own_session_only(string session, string call)
+    {
+        // The tablet allowed « mkdir twin » in session-a. Another call, or the same one in another session, was
+        // answered on the PC: its run takes its own card away.
+        ClaudeDesk desk = Desk();
+        Task<Verdict?> allowed = desk.AskAsync(Request("mkdir twin") with { SessionId = "session-a", Call = "PowerShell\nmkdir twin" }, Wait, Ct);
+        desk.Answer(Assert.Single(desk.Snapshot().Pending).Id, Verdict.Allow);
+        await Soon(allowed);
+        Task<Verdict?> onThePc = desk.AskAsync(Request("another") with { SessionId = session, Call = call }, Wait, Ct);
+
+        Assert.Equal(1, desk.AnsweredOnPc(session, call));
+
+        Assert.Null(await Soon(onThePc));
+    }
+
+    [Fact]
+    public async Task The_end_of_a_turn_forgets_the_runs_expected_in_its_session_only()
+    {
+        ClaudeDesk desk = Desk();
+        Task<Verdict?> allowed = desk.AskAsync(Request("mkdir twin") with { SessionId = "session-a", Call = "PowerShell\nmkdir twin" }, Wait, Ct);
+        desk.Answer(Assert.Single(desk.Snapshot().Pending).Id, Verdict.Allow);
+        await Soon(allowed);
+        Task<Verdict?> twin = desk.AskAsync(Request("mkdir twin") with { SessionId = "session-a", Call = "PowerShell\nmkdir twin" }, Wait, Ct);
+
+        // Another session's turn ends: the run the tablet allowed in session-a is still expected.
+        Assert.Equal(0, desk.AnsweredOnPc("session-b"));
+        Assert.Equal(0, desk.AnsweredOnPc("session-a", "PowerShell\nmkdir twin"));
+
+        Assert.False(twin.IsCompleted);
+        Assert.Single(desk.Snapshot().Pending);
+    }
+
+    [Fact]
+    public async Task An_allowance_claude_code_no_longer_waited_for_expects_no_run()
+    {
+        ClaudeDesk desk = Desk();
+        using var claudeCode = new CancellationTokenSource();
+        Task<Verdict?> allowed = desk.AskAsync(Request("mkdir twin") with { SessionId = "session-a", Call = "PowerShell\nmkdir twin" }, Wait, claudeCode.Token);
+        string id = Assert.Single(desk.Snapshot().Pending).Id;
+        Task<Verdict?> twin = desk.AskAsync(Request("mkdir twin") with { SessionId = "session-a", Call = "PowerShell\nmkdir twin" }, Wait, Ct);
+        // The tablet answers once Claude Code has stopped waiting (the last registered runs first): its command will
+        // not run for that answer.
+        using CancellationTokenRegistration tablet = claudeCode.Token.Register(() => desk.Answer(id, Verdict.Allow));
+        await claudeCode.CancelAsync();
+        Assert.Equal(Verdict.Allow, await Soon(allowed));
+
+        Assert.Equal(1, desk.AnsweredOnPc("session-a", "PowerShell\nmkdir twin"));
+        Assert.Null(await Soon(twin));
+    }
+
+    [Fact]
+    public async Task The_end_of_a_turn_forgets_the_run_still_expected()
+    {
+        // The command the tablet allowed was interrupted: its run never comes, and must not stand for a later one.
+        ClaudeDesk desk = Desk();
+        Task<Verdict?> allowed = desk.AskAsync(Request("mkdir twin") with { SessionId = "session-a", Call = "PowerShell\nmkdir twin" }, Wait, Ct);
+        desk.Answer(Assert.Single(desk.Snapshot().Pending).Id, Verdict.Allow);
+        await Soon(allowed);
+        Assert.Equal(0, desk.AnsweredOnPc("session-a"));
+
+        Task<Verdict?> later = desk.AskAsync(Request("mkdir twin") with { SessionId = "session-a", Call = "PowerShell\nmkdir twin" }, Wait, Ct);
+
+        Assert.Equal(1, desk.AnsweredOnPc("session-a", "PowerShell\nmkdir twin"));
+        Assert.Null(await Soon(later));
+    }
+
+    [Fact]
+    public async Task A_run_is_expected_for_an_hour_at_most()
+    {
+        // A session closed before its command ended never says so: the desk must not stay busy for ever.
+        ClaudeDesk desk = Desk();
+        Task<Verdict?> allowed = desk.AskAsync(Request("mkdir twin") with { SessionId = "session-a", Call = "PowerShell\nmkdir twin" }, Wait, Ct);
+        desk.Answer(Assert.Single(desk.Snapshot().Pending).Id, Verdict.Allow);
+        await Soon(allowed);
+
+        _time.Advance(TimeSpan.FromMinutes(59));
+        Assert.False(desk.IsIdle);
+        _time.Advance(TimeSpan.FromMinutes(1));
+        Assert.True(desk.IsIdle);
+    }
+
+    [Fact]
+    public async Task A_run_expected_for_more_than_an_hour_no_longer_stands_for_a_later_one()
+    {
+        ClaudeDesk desk = Desk();
+        Task<Verdict?> allowed = desk.AskAsync(Request("mkdir twin") with { SessionId = "session-a", Call = "PowerShell\nmkdir twin" }, Wait, Ct);
+        desk.Answer(Assert.Single(desk.Snapshot().Pending).Id, Verdict.Allow);
+        await Soon(allowed);
+        _time.Advance(TimeSpan.FromHours(1));
+
+        Task<Verdict?> later = desk.AskAsync(Request("mkdir twin") with { SessionId = "session-a", Call = "PowerShell\nmkdir twin" }, Wait, Ct);
+
+        Assert.Equal(1, desk.AnsweredOnPc("session-a", "PowerShell\nmkdir twin"));
+        Assert.Null(await Soon(later));
+    }
+
+    [Theory]
+    [InlineData(Verdict.Deny)]
+    [InlineData(Verdict.OnPc)]
+    public async Task Only_an_allowance_expects_a_run(Verdict verdict)
+    {
+        // Refused, the command does not run; handed back to the PC, its run is the PC's answer.
+        ClaudeDesk desk = Desk();
+        Task<Verdict?> answered = desk.AskAsync(Request("mkdir twin") with { SessionId = "session-a", Call = "PowerShell\nmkdir twin" }, Wait, Ct);
+        desk.Answer(Assert.Single(desk.Snapshot().Pending).Id, verdict);
+        await Soon(answered);
+        Task<Verdict?> twin = desk.AskAsync(Request("mkdir twin") with { SessionId = "session-a", Call = "PowerShell\nmkdir twin" }, Wait, Ct);
+
+        Assert.Equal(1, desk.AnsweredOnPc("session-a", "PowerShell\nmkdir twin"));
+        Assert.Null(await Soon(twin));
+    }
+
+    [Fact]
+    public void A_request_that_names_no_call_is_not_taken_away_by_the_run_of_one()
+    {
+        ClaudeDesk desk = Desk();
+        Task<Verdict?> asked = desk.AskAsync(Request("?") with { SessionId = "session-a" }, Wait, Ct);
+
+        Assert.Equal(0, desk.AnsweredOnPc("session-a", "PowerShell\nmkdir exports"));
+
+        Assert.False(asked.IsCompleted);
+        Assert.Single(desk.Snapshot().Pending);
+    }
+
+    [Fact]
+    public async Task Is_idle_when_no_request_waits_and_no_run_is_expected()
+    {
+        // Idle, the service does not even read what Claude Code says of a call.
+        ClaudeDesk desk = Desk();
+        Assert.True(desk.IsIdle);
+
+        Task<Verdict?> asked = desk.AskAsync(Request() with { SessionId = "session-a", Call = "PowerShell\ngit push origin main" }, Wait, Ct);
+        Assert.False(desk.IsIdle);
+
+        desk.Answer(Assert.Single(desk.Snapshot().Pending).Id, Verdict.Allow);
+        await Soon(asked);
+        Assert.False(desk.IsIdle);
+
+        desk.AnsweredOnPc("session-a", "PowerShell\ngit push origin main");
+        Assert.True(desk.IsIdle);
     }
 
     [Fact]

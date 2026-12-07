@@ -72,9 +72,13 @@ public sealed class HookInputTests
             duration_ms = 812,
         });
 
-        Assert.Equal("PowerShell\ngit push origin main", asked.Call);
-        Assert.Equal("PowerShell\ngit push origin main", ran.Call);
-        Assert.Equal("PowerShell\ngit push origin main", asked.ToPermission("DEMO-101", Rules).Call);
+        // SHA-256 of « PowerShell », a line feed and the command: the text itself is not kept.
+        const string Push = "cd1b28a0d3fe594c68261e77d6ec43837bdc80acaae62bee041ab4a9e3e9f194";
+        Assert.Equal(Push, asked.Call);
+        Assert.Equal(Push, ran.Call);
+        Assert.Equal(Push, asked.ToPermission("DEMO-101", Rules).Call);
+        Assert.NotEqual(Push, Read(new { tool_name = "Bash", tool_input = new { command = "git push origin main" } }).Call);
+        Assert.NotEqual(Push, Read(new { tool_name = "PowerShell", tool_input = new { command = "git push origin main " } }).Call);
     }
 
     [Fact]
@@ -82,8 +86,9 @@ public sealed class HookInputTests
     {
         HookInput asked = Read(new { tool_name = "Write", cwd = Project, tool_input = new { file_path = Project + @"\notes.md", content = "# Notes" } });
 
-        Assert.Equal("Write\nC:\\Users\\demo\\repo\\bookshelf\\notes.md", asked.Call);
-        Assert.Equal("NotebookEdit\nC:\\t\\draft.ipynb", Read(new { tool_name = "NotebookEdit", tool_input = new { notebook_path = @"C:\t\draft.ipynb", new_source = "x = 1" } }).Call);
+        // SHA-256 of the tool, a line feed and the path.
+        Assert.Equal("6da2dff902295c03fac97d297ffb3f249300117e5192a0c9e3b892a9f476d985", asked.Call);
+        Assert.Equal("6dfa78e80c1024d9274e6c905ac0d0814523666956d60a40aaf5695ccf9cce66", Read(new { tool_name = "NotebookEdit", tool_input = new { notebook_path = @"C:\t\draft.ipynb", new_source = "x = 1" } }).Call);
     }
 
     [Fact]
@@ -91,7 +96,17 @@ public sealed class HookInputTests
     {
         HookInput asked = Read(new { tool_name = "WebFetch", tool_input = new { url = "https://example.com", prompt = "Summarize" } });
 
-        Assert.Equal("WebFetch\n{\"url\":\"https://example.com\",\"prompt\":\"Summarize\"}", asked.Call);
+        // SHA-256 of the tool, a line feed and the input as it was sent.
+        Assert.Equal("5fa9a474645fbd3e2af6c8dfbe41c61226b7eb7859040b76fdd3dce49e6c0353", asked.Call);
+    }
+
+    [Fact]
+    public void What_names_a_call_stays_small_however_long_its_command()
+    {
+        // Kept with each waiting request: a command of megabytes must not be kept twice.
+        HookInput asked = Read(new { tool_name = "PowerShell", tool_input = new { command = "echo " + new string('a', 3_000_000) } });
+
+        Assert.Equal(64, asked.Call?.Length);
     }
 
     [Fact]
